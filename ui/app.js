@@ -73,6 +73,9 @@ const W = {
   tryAI: ['关键词没搜到。按回车，让 AI 理解这句话来找。', 'No keyword match. Press Enter to let AI search by meaning.'],
   examplesLabel: ['试试搜：', 'Try:'], exampleTip: ['点一下直接搜', 'Click to search'], examples: ['有人在笑的镜头|适合做开头的空镜|有说话的近景|有没有拍到车牌', 'People laughing|Establishing shot for an opening|Close-up with someone talking|Is a licence plate visible'],
   smartFound: ['按「{q}」找到 {n} 条，最相关的在前', '{n} matches for "{q}", best first'], clearSmart: ['清除', 'Clear'],
+  searchRunning: ['正在看截图找「{q}」：{done}/{total}', 'Looking at screenshots for "{q}": {done}/{total}'],
+  pickFolderFirst: ['先在左边选一个素材文件夹，或打开一张结果表格。', 'Pick a footage folder on the left, or open a results table.'],
+  folder_missing: ['找不到这个文件夹。', 'That folder could not be found.'],
   smartWorking: ['正在找「{q}」…', 'Searching for "{q}"…'], askBtn: ['对这些素材提问…', 'Ask about these clips…'],
   askPrompt: ['想问这些素材什么？例如：画面里有没有出现手机屏幕', 'What do you want to ask? e.g. Is a phone screen visible?'],
   askConfirm: ['Gemini 会重新看这 {n} 条视频来回答，可能要几分钟，也会用掉更多额度。继续吗？', 'Gemini will watch these {n} clips again. This can take minutes and uses more quota. Continue?'],
@@ -658,7 +661,7 @@ function renderSmartBar() {
   renderExamples();
   const parts = [];
   if (a.status === 'running') {
-    parts.push(el('span', { class: 'grow', text: fill('askRunning', { q: a.question, done: a.done || 0, total: a.total || 0 }) }),
+    parts.push(el('span', { class: 'grow', text: fill(a.kind === 'search' ? 'searchRunning' : 'askRunning', { q: a.question, done: a.done || 0, total: a.total || 0 }) }),
       el('span', { class: 'bar' }, el('i', { style: `width:${a.total ? Math.round(100 * a.done / a.total) : 0}%` })),
       el('button', { class: 'btn ghost', type: 'button', text: t('askStop'), onclick: guard(() => api('ask_stop', {})) }));
   } else if (S.searching) {
@@ -672,13 +675,16 @@ function renderSmartBar() {
 async function runSmart(q) {
   setMode('find');
   if (!S.health.key) { openSettings(t('needKeySearch')); return; }
-  q = (q ?? $('query').value).trim(); if (!q || !S.lib) return;
-  $('query').value = q; S.searching = q; S.only = null; S.filter = 'all'; renderSmartBar();
-  try {
-    const res = await api('smart_search', { output: S.lib.csv, query: q, key: $('key').value.trim() });
-    S.only = res.matches; S.searchedFor = q; S.onlyLabel = fill('smartFound', { q, n: res.matches.length });
-  } finally { S.searching = null; }
-  await loadLibrary();
+  q = (q ?? $('query').value).trim(); if (!q) return;
+  $('query').value = q;
+  if ((!S.lib || !S.lib.total) && S.input) {
+    const r = await api('quick_index', { input: S.input });
+    S.output = r.output; S.filter = 'all'; S.only = null; await loadLibrary();
+  }
+  if (!S.lib || !S.lib.total) { toast(t('pickFolderFirst')); return; }
+  S.only = null; S.filter = 'all';
+  S.ask = await api('smart_search', { output: S.lib.csv, query: q, key: $('key').value.trim(), ffmpeg: S.ffmpeg });
+  S.searchedFor = q; renderSmartBar(); await pollAsk();
 }
 $('query').addEventListener('keydown', guard(async e => { if (e.key === 'Enter') { e.preventDefault(); await runSmart(); } }));
 $('aiSearch').onclick = guard(() => runSmart());
@@ -724,7 +730,8 @@ async function pollAsk() {
   if (S.ask.status === 'error') { toast(S.ask.error); return; }
   if (S.ask.matches) {
     S.only = S.ask.matches; S.filter = 'all';
-    S.onlyLabel = fill('askDone', { q: S.ask.question, n: S.ask.yes }) + (S.ask.errors ? fill('askErrors', { n: S.ask.errors }) : '');
+    S.onlyLabel = S.ask.kind === 'search' ? fill('smartFound', { q: S.ask.question, n: S.ask.matches.length })
+      : fill('askDone', { q: S.ask.question, n: S.ask.yes }) + (S.ask.errors ? fill('askErrors', { n: S.ask.errors }) : '');
     await loadLibrary();
   }
 }

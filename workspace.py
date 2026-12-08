@@ -564,14 +564,47 @@ def main(argv=None):
                 elif action == "smart_search":
                     path = csv_path(data["output"])
                     query = (data.get("query") or "").strip()
+                    if not query:
+                        raise ValueError("question_missing")
+                    if ws.ask_state.get("status") == "running":
+                        raise ValueError("busy")
                     stamp = (str(path), path.stat().st_mtime, query)
-                    if stamp not in ws.search_cache:
+                    if stamp in ws.search_cache:
+                        ws.ask_state = {"status": "done", "kind": "search", "question": query,
+                                        "matches": ws.search_cache[stamp], "done": 1, "total": 1}
+                        result.update(ws.ask_state)
+                    else:
+                        key = asker.api_key(data.get("key"))
+                        tools, _ = engine.find_tools(data.get("ffmpeg") or None)
                         _, rows = engine.read_catalog(path)
                         pid, lang = ws.catalog_profile.get(str(path), (None, "zh"))
-                        found = asyncio.run(asker.smart_search(rows, query, lang, asker.api_key(data.get("key"))))
-                        ranked = sorted(found.items(), key=lambda kv: -kv[1])
-                        ws.search_cache = {stamp: [[item_id(p), round(s, 3)] for p, s in ranked]}
-                    result["matches"] = ws.search_cache[stamp]
+                        ws.ask_cancel.clear()
+                        ws.ask_state = {"status": "running", "kind": "search", "question": query, "done": 0,
+                                        "total": max(1, len(rows))}
+
+                        def progress(done, total):
+                            ws.ask_state.update(done=done, total=total)
+
+                        def search_work():
+                            try:
+                                found = asyncio.run(asker.smart_search(
+                                    rows, query, lang, key, progress, csv_file=path, ffmpeg=tools.get("ffmpeg"),
+                                    stop=ws.ask_cancel.is_set))
+                                ranked = [[item_id(p), round(v, 3)] for p, v in sorted(found.items(), key=lambda kv: -kv[1])]
+                                if not ws.ask_cancel.is_set():
+                                    ws.search_cache = {stamp: ranked}
+                                ws.ask_state.update(status="stopped" if ws.ask_cancel.is_set() else "done",
+                                                    matches=ranked, yes=len(ranked), errors=0)
+                            except Exception as exc:
+                                ws.ask_state.update(status="error", error=f"{type(exc).__name__}: {exc}")
+
+                        threading.Thread(target=search_work, daemon=True, name="sift-search").start()
+                        result.update(ws.ask_state)
+                elif action == "quick_index":
+                    folder = Path(str(data.get("input") or "")).expanduser()
+                    if not folder.is_dir():
+                        raise ValueError("folder_missing")
+                    result["output"] = str(asker.quick_index(folder.resolve()))
                 elif action == "ask_start":
                     path = csv_path(data["output"])
                     question = (data.get("question") or "").strip()
@@ -593,7 +626,7 @@ def main(argv=None):
                         raise ValueError("nothing_selected")
                     pid, lang = ws.catalog_profile.get(str(path), (None, "zh"))
                     ws.ask_cancel.clear()
-                    ws.ask_state = {"status": "running", "done": 0, "total": len(items), "question": question}
+                    ws.ask_state = {"status": "running", "kind": "ask", "done": 0, "total": len(items), "question": question}
 
                     def progress(done, total):
                         ws.ask_state.update(done=done, total=total)

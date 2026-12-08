@@ -85,25 +85,103 @@ def row_text(row: dict, limit: int = 700) -> str:
     return "; ".join(parts)[:limit]
 
 
-async def smart_search(rows: list[dict], query: str, lang: str, key: str, on_progress=None) -> dict:
-    """Return {file_path: relevance 0..1} for rows that match the query."""
+VISUAL_BATCH = 8
+
+
+def clip_frames(csv_file: Path, file_path: str, limit: int = 2) -> list[Path]:
+    """Preview frames Sift already saved for this clip (cover first)."""
+    cover = engine.thumb_path(csv_file, file_path)
+    frames = [cover] + [engine.frame_path(cover, i) for i in (0, 2)]
+    return [f for f in frames if f.is_file()][:limit]
+
+
+def lrf_sibling(source: Path) -> Path | None:
+    """DJI cameras write a small .LRF preview next to each clip: much faster to read."""
+    for suffix in (".LRF", ".lrf"):
+        candidate = source.with_suffix(suffix)
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+async def ensure_cover(csv_file: Path, file_path: str, ffmpeg: Path, duration: float | None, slots) -> Path | None:
+    cover = engine.thumb_path(csv_file, file_path)
+    if cover.is_file():
+        return cover
+    source = Path(file_path)
+    if not source.is_file():
+        return None
+    reader = lrf_sibling(source) or source
+    at = (duration / 3) if duration else 2.0
+    async with slots:
+        for stamp in (at, 0.0):
+            try:
+                await engine.make_thumbnail(ffmpeg, reader, duration or 0, cover, at=stamp)
+                if cover.is_file():
+                    return cover
+            except Exception:
+                continue
+    return None
+
+
+def image_block(path: Path) -> dict:
+    import base64
+    return {"type": "image", "mime_type": "image/jpeg", "resolution": "low",
+            "data": base64.b64encode(path.read_bytes()).decode("ascii")}
+
+
+async def smart_search(rows: list[dict], query: str, lang: str, key: str, on_progress=None, *,
+                       csv_file: Path | None = None, ffmpeg: Path | None = None, stop=None) -> dict:
+    """Return {file_path: relevance 0..1}. Looks at each clip's preview frames plus its text record."""
     query = query.strip()
     if not query:
         return {}
     scores: dict[str, float] = {}
-    batches = [rows[i:i + SEARCH_BATCH] for i in range(0, len(rows), SEARCH_BATCH)]
-    slots = asyncio.Semaphore(4)
+    total_steps = [0]
     done = [0]
 
+    def tick():
+        done[0] += 1
+        if on_progress:
+            on_progress(done[0], total_steps[0])
+
+    frames: dict[str, list[Path]] = {}
+    if csv_file is not None:
+        missing = [r for r in rows if not clip_frames(csv_file, r["file_path"])]
+        total_steps[0] += len(missing)
+        if missing and ffmpeg is not None:
+            frame_slots = asyncio.Semaphore(4)
+
+            async def grab(r):
+                if not (stop and stop()):
+                    await ensure_cover(csv_file, r["file_path"], ffmpeg, _float(r.get("duration_sec")), frame_slots)
+                tick()
+
+            await asyncio.gather(*(grab(r) for r in missing))
+        for r in rows:
+            frames[r["file_path"]] = clip_frames(csv_file, r["file_path"])
+
+    visual = any(frames.values())
+    size = VISUAL_BATCH if visual else SEARCH_BATCH
+    batches = [rows[i:i + size] for i in range(0, len(rows), size)]
+    total_steps[0] += len(batches)
+    slots = asyncio.Semaphore(3)
+
     async def one(batch, client):
-        lines = [f"#{n + 1} {row_text(r)}" for n, r in enumerate(batch)]
-        intro = ("以下是视频素材的文字记录，每行一条：\n" if lang == "zh" else
-                 "Text records of video clips, one per line:\n")
-        blocks = [{"type": "text", "text": intro + "\n".join(lines)}]
+        if stop and stop():
+            tick()
+            return
+        intro = ("下面是一批视频素材。每条先给编号和已有的文字记录，后面跟着它的截图。\n" if lang == "zh" else
+                 "A batch of video clips. Each has a number, its text record, then its screenshots.\n")
+        blocks = [{"type": "text", "text": intro}]
+        for n, r in enumerate(batch):
+            record = row_text(r, 400) or ("（没有文字记录）" if lang == "zh" else "(no text record)")
+            blocks.append({"type": "text", "text": f"#{n + 1} {record}"})
+            blocks.extend(image_block(f) for f in frames.get(r["file_path"], []))
         questions = {}
         for n in range(len(batch)):
-            ask = (f"素材 #{n + 1} 是否符合这个检索需求：「{query}」？只根据它的文字记录判断。" if lang == "zh" else
-                   f"Does clip #{n + 1} match this search: \"{query}\"? Judge only from its text record.")
+            ask = (f"素材 #{n + 1} 是否符合这个检索需求：「{query}」？看它的截图，并参考文字记录。" if lang == "zh" else
+                   f"Does clip #{n + 1} match this search: \"{query}\"? Look at its screenshots and its text record.")
             questions[f"m{n + 1}"] = {"type": "noul", "instructions": ask, "criteria": {
                 "true_description": "符合" if lang == "zh" else "Matches",
                 "false_description": "不符合" if lang == "zh" else "Does not match"}}
@@ -114,13 +192,39 @@ async def smart_search(rows: list[dict], query: str, lang: str, key: str, on_pro
             answer = answers.get(f"m{n + 1}")
             if answer is not None and answer.noul is not None:
                 scores[r["file_path"]] = float(answer.noul)
-        done[0] += 1
-        if on_progress:
-            on_progress(done[0], len(batches))
+        tick()
 
     async with make_client(key) as client:
         await asyncio.gather(*(one(b, client) for b in batches))
     return {p: s for p, s in scores.items() if s >= SEARCH_THRESHOLD}
+
+
+def _float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def quick_index(folder: Path) -> Path:
+    """Make (or refresh) a light table listing every video in a folder, so it can be searched before sifting."""
+    target = folder / "sift-quick.csv"
+    columns = ["file_path", "file_name", "source_folder", "profile", "file_size_mb", "shoot_date"]
+    known = set()
+    rows = []
+    if target.is_file():
+        columns, rows = engine.read_catalog(target)
+        known = {r["file_path"] for r in rows}
+    for video in engine.scan_videos(folder, lambda exc: None):
+        key = str(video)
+        if key in known:
+            continue
+        stat = video.stat()
+        rows.append({"file_path": key, "file_name": video.name, "source_folder": engine.source_folder(key),
+                     "profile": "", "file_size_mb": f"{stat.st_size / 1048576:.1f}",
+                     "shoot_date": __import__("datetime").date.fromtimestamp(stat.st_mtime).isoformat()})
+    engine.write_catalog(target, columns, rows)
+    return target
 
 
 def ask_column(question: str, lang: str) -> str:
