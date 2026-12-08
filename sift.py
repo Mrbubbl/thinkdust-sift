@@ -1109,6 +1109,12 @@ def transcript_excerpt(transcript: str) -> str:
                          (raw[:2000], raw[middle-1000:middle+1000], raw[-2000:]))
 
 
+def _has_onnxruntime() -> bool:
+    """faster-whisper's VAD filter needs onnxruntime, which has no wheels for every Python version."""
+    import importlib.util
+    return importlib.util.find_spec("onnxruntime") is not None
+
+
 class Whisper:
     def __init__(self, notify):
         self.lock = asyncio.Lock()
@@ -1131,7 +1137,7 @@ class Whisper:
                     compute = "float16" if self.device == "cuda" else "int8"
                     self.model = WhisperModel("small", device=self.device, compute_type=compute)
                 segments, _ = self.model.transcribe(str(proxy), task="transcribe", language=language,
-                                                    multilingual=multilingual, vad_filter=True)
+                                                    multilingual=multilingual, vad_filter=_has_onnxruntime())
                 return " ".join(t for segment in segments if (t := segment.text.strip()))
             except RuntimeError as exc:
                 if self.device == "cpu":
