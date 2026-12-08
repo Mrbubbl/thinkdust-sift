@@ -29,6 +29,8 @@ jobs:
           build/ffmpeg/ffmpeg.exe -version | Select-Object -First 1
       - name: Build and smoke-test
         shell: pwsh
+        env:
+          PYTHONUTF8: '1'
         run: |
           python -m PyInstaller --noconfirm --clean sift.spec
           if (!(Test-Path dist/Sift/Sift.exe)) { throw "Sift.exe missing" }

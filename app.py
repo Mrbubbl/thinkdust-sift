@@ -8,7 +8,17 @@
 import sys
 
 
+def _utf8_console():
+    """Windows consoles default to a legacy code page; Sift prints Chinese and paths, so use UTF-8."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main():
+    _utf8_console()
     argv = sys.argv[1:]
     if argv[:1] == ["--mcp"]:
         import mcp_server
