@@ -54,6 +54,7 @@ const W = {
   aiSearch: ['AI 找', 'AI search'], askThese: ['问这些素材', 'Ask these clips'],
   searchPh: ['搜素材：输入关键词，或者直接描述你要的画面，按回车让 AI 找', 'Search: type keywords, or describe the shot and press Enter for AI search'],
   tryAI: ['关键词没搜到。按回车，让 AI 理解这句话来找。', 'No keyword match. Press Enter to let AI search by meaning.'],
+  howtoTitle: ['怎么搜？三种用法和例子', 'How to search: three ways, with examples'],
   examplesLabel: ['AI 找可以直接这样说：', 'Try asking AI search:'], exampleTip: ['点一下直接搜', 'Click to search'], examples: ['有人在笑的镜头|适合做开头的空镜|有说话的近景|有没有拍到车牌', 'People laughing|Establishing shot for an opening|Close-up with someone talking|Is a licence plate visible'],
   smartFound: ['按「{q}」找到 {n} 条，最相关的在前', '{n} matches for "{q}", best first'], clearSmart: ['清除', 'Clear'],
   smartWorking: ['正在找「{q}」…', 'Searching for "{q}"…'], askBtn: ['对这些素材提问…', 'Ask about these clips…'],
@@ -645,12 +646,37 @@ const EXAMPLES = {
   'talking-head': [['讲得最顺的一条', '有手势和情绪的', '需要重录的', '适合做封面的表情'], ['The smoothest take', 'Gestures and emotion', 'Needs a re-take', 'Good facial expression for a cover']],
   campus: [['校园建筑和标志性地点', '学生上课或讨论', '活动现场人多的', '适合招生宣传的'], ['Campus buildings and landmarks', 'Students in class or discussing', 'Busy event scenes', 'Good for admissions promos']],
 };
+const HOWTO = [
+  [['关键词', '边打字边筛，马上出结果，不花额度。适合找文件名、日期、地点、已有标签。'], ['Keywords', 'Filters as you type, instantly and free. For file names, dates, places and existing tags.'],
+    [['厨房', '描述或地点里有这个词'], ['竖屏', '按画幅'], ['2026-10', '按拍摄月份'], ['DJI', '文件名或机位']],
+    [['kitchen', 'word in the summary or place'], ['portrait', 'by orientation'], ['2026-10', 'by month'], ['DJI', 'file name or camera']]],
+  [['AI 找（按回车）', '用一句话描述你要的画面，AI 根据已有分析结果理解意思来找，几秒出结果，最相关的排前面。'], ['AI search (press Enter)', 'Describe the shot in a sentence; AI reads the existing results for meaning and ranks the best first.'],
+    [['适合做片头的空镜', '理解用途'], ['有人在笑、气氛轻松的', '理解情绪'], ['两个人对话的中近景', '理解画面'], ['讲到价格或优惠的片段', '理解说话内容']],
+    [['Establishing shot for an intro', 'purpose'], ['People laughing, relaxed mood', 'emotion'], ['Two people talking, medium shot', 'framing'], ['Talks about price or discounts', 'speech']]],
+  [['问这些素材', '对当前列表里的素材提一个新问题，Gemini 重新看视频逐条回答。较慢、更耗额度，先筛小范围再问。'], ['Ask these clips', 'Ask a new question about the clips in the list; Gemini watches them again. Slower and uses more quota, so narrow the list first.'],
+    [['画面里有没有出现手机屏幕？', '隐私检查'], ['有没有人看镜头？', '找可用镜头'], ['背景里有没有品牌 logo？', '版权检查'], ['是不是在室外拍的？', '补充信息']],
+    [['Is a phone screen visible?', 'privacy'], ['Does anyone look at the camera?', 'usable shots'], ['Any brand logo in the background?', 'rights check'], ['Was it shot outdoors?', 'extra info']]],
+];
+function renderHowto() {
+  const zh = lang === 'zh';
+  $('howtoGrid').replaceChildren(...HOWTO.map(([z, e, ez, ee], kind) => {
+    const [title, desc] = zh ? z : e, items = zh ? ez : ee;
+    return el('div', { class: 'howto-card' }, el('h4', { text: title }), el('p', { text: desc }),
+      el('ul', {}, items.map(([q, why]) => el('li', {}, el('button', { class: 'try', type: 'button', text: q, onclick: guard(async () => {
+        $('query').value = q;
+        if (kind === 0) { S.only = null; S.query = q; await loadLibrary(); } else if (kind === 1) await runSmart(q); else $('askShown').focus();
+      }) }), el('span', { text: why })))));
+  }));
+}
 function renderExamples() {
+  renderHowto();
   const pid = S.lib?.profile?.id, pick = EXAMPLES[pid] || EXAMPLES._, list = pick[lang === 'zh' ? 0 : 1];
   $('examples').replaceChildren(el('span', { text: t('examplesLabel') }), ...list.map(x =>
     el('button', { type: 'button', text: x, title: t('exampleTip'), onclick: guard(() => runSmart(x)) })));
 }
 $('runPill').onclick = () => setMode('run');
+try { $('howto').open = localStorage.getItem('sift.howto') !== 'closed'; } catch { }
+$('howto').addEventListener('toggle', () => { try { localStorage.setItem('sift.howto', $('howto').open ? 'open' : 'closed'); } catch { } });
 $('backFind').onclick = () => setMode('find');
 $('query').addEventListener('focus', () => setMode('find'));
 $('askShown').onclick = guard(async () => {
