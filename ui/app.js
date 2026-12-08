@@ -3,8 +3,8 @@ const W = {
   tagline: ['筛片', 'footage triage'],
   viewRun: ['筛选', 'Sift'], viewLib: ['素材库', 'Library'], viewFind: ['找素材', 'Find clips'],
   openDrawer: ['筛选新素材', 'Sift new footage'], drawerTitle: ['筛选预设', 'Sifting presets'],
-  drawerSub: ['选场景和文件夹，让 Gemini 先把素材看一遍。看完就能在搜索框里找。', 'Pick a scenario and a folder; Gemini looks through the footage once, then you search it.'],
-  runPill: ['正在筛选 {done}/{total} · 查看', 'Sifting {done}/{total} · view'], openFirst: ['先筛选一个文件夹', 'Sift a folder first'], viewAgents: ['接入 Agent', 'Agents'],
+  drawerSub: ['选场景和文件夹，让 Gemini 先把素材看一遍，右边就能搜。', 'Pick a scenario and a folder; Gemini looks through the footage once, then search on the right.'],
+  runPill: ['正在筛选 {done}/{total}', 'Sifting {done}/{total}'], openFirst: ['在左边选场景和文件夹，开始筛选', 'Pick a scenario and folder on the left to start'], viewAgents: ['接入 Agent', 'Agents'],
   saveKey: ['记住', 'Remember'], keySaved: ['已记住，下次不用再填；Agent 调用时也会用这个 Key', 'Saved; the app and your agents will use it from now on'], key_empty: ['先填入 API Key', 'Enter the API key first'],
   key_invalid_format: ['API Key 含有中文、全角字符或空格，请从 Google AI Studio 重新复制实际密钥。', 'The API key contains unsupported characters. Copy the actual key from Google AI Studio.'],
   agentsTitle: ['把 Sift 接进你的 Agent', 'Use Sift from your agent'],
@@ -54,7 +54,7 @@ const W = {
   aiSearch: ['AI 找', 'AI search'], askThese: ['问这些素材', 'Ask these clips'],
   searchPh: ['搜素材：输入关键词，或者直接描述你要的画面，按回车让 AI 找', 'Search: type keywords, or describe the shot and press Enter for AI search'],
   tryAI: ['关键词没搜到。按回车，让 AI 理解这句话来找。', 'No keyword match. Press Enter to let AI search by meaning.'],
-  examplesLabel: ['试试：', 'Try:'], examples: ['有人在笑的镜头|适合做开头的空镜|有说话的近景|有没有拍到车牌', 'People laughing|Establishing shot for an opening|Close-up with someone talking|Is a licence plate visible'],
+  examplesLabel: ['AI 找可以直接这样说：', 'Try asking AI search:'], exampleTip: ['点一下直接搜', 'Click to search'], examples: ['有人在笑的镜头|适合做开头的空镜|有说话的近景|有没有拍到车牌', 'People laughing|Establishing shot for an opening|Close-up with someone talking|Is a licence plate visible'],
   smartFound: ['按「{q}」找到 {n} 条，最相关的在前', '{n} matches for "{q}", best first'], clearSmart: ['清除', 'Clear'],
   smartWorking: ['正在找「{q}」…', 'Searching for "{q}"…'], askBtn: ['对这些素材提问…', 'Ask about these clips…'],
   askPrompt: ['想问这些素材什么？例如：画面里有没有出现手机屏幕', 'What do you want to ask? e.g. Is a phone screen visible?'],
@@ -137,18 +137,14 @@ function translate() {
   renderTemplates(); renderPaths(); renderHealth(); paint(); renderLibrary(); renderAgents(); if (S.review) renderReview();
 }
 function setView(v) {
-  if (v === 'run') { v = 'lib'; openDrawer(); } else if (v !== 'lib') closeDrawer();
+  if (v === 'run') v = 'lib';
   S.view = v;
-  $('view-lib').hidden = v !== 'lib'; $('view-review').hidden = v !== 'review'; $('view-agents').hidden = v !== 'agents';
+  $('page').hidden = v !== 'lib'; $('view-lib').hidden = v !== 'lib'; $('view-review').hidden = v !== 'review'; $('view-agents').hidden = v !== 'agents';
   $('tab-lib').setAttribute('aria-selected', v === 'lib' || v === 'review'); $('tab-agents').setAttribute('aria-selected', v === 'agents');
+  if (v === 'lib') requestAnimationFrame(resizeField);
 }
-function openDrawer() {
-  $('drawer').classList.add('open'); $('drawer').setAttribute('aria-hidden', 'false'); $('drawerBack').hidden = false;
-  requestAnimationFrame(resizeField);
-}
-function closeDrawer() {
-  $('drawer').classList.remove('open'); $('drawer').setAttribute('aria-hidden', 'true'); $('drawerBack').hidden = true;
-}
+function openDrawer() { setView('lib'); $('side').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+function closeDrawer() { }
 function renderHealth() {
   const h = S.health;
   $('chkKey').className = 'check ' + (h.key || $('key').value.trim() ? 'ok' : 'bad');
@@ -399,7 +395,7 @@ function renderLibrary() {
   if (!lib) {
     $('libTitle').textContent = t('viewFind'); $('libSub').textContent = '';
     $('filters').replaceChildren(); $('libToolbar').hidden = true; $('detail').hidden = true; $('lib').classList.remove('open');
-    $('cards').replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/-1' }, el('h3', { text: t('libEmptyTitle') }), el('p', { text: t('libEmpty') }), el('button', { class: 'btn primary', type: 'button', text: t('openFirst'), onclick: openDrawer })));
+    $('cards').replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/-1' }, el('h3', { text: t('libEmptyTitle') }), el('p', { text: t('libEmpty') }), el('p', { text: t('openFirst') })));
     return;
   }
   $('libTitle').textContent = lib.profile ? tx(lib.profile.name) : t('untitled');
@@ -630,13 +626,24 @@ async function runSmart(q) {
 }
 $('query').addEventListener('keydown', guard(async e => { if (e.key === 'Enter') { e.preventDefault(); await runSmart(); } }));
 $('aiSearch').onclick = guard(() => runSmart());
+const EXAMPLES = {
+  _: [['有人在笑的镜头', '适合做开头的空镜', '有人说话的近景', '光线很好的户外画面', '有没有拍到车牌'], ['People laughing', 'Establishing shot for an opening', 'Close-up of someone talking', 'Well-lit outdoor shots', 'Is a licence plate visible']],
+  privacy: [['拍到了陌生人正脸的', '画面里有手机或电脑屏幕', '能看到门牌或快递单', '拍到小孩的镜头'], ['Strangers’ faces visible', 'Phone or laptop screen in shot', 'House number or parcel label visible', 'Shots with children']],
+  'ai-avatar': [['口型对不上的片段', '手部或脸部变形的', '表情自然、可以直接用的', '背景有闪烁或穿帮'], ['Lip sync is off', 'Hands or face look distorted', 'Natural expression, ready to use', 'Flicker or glitches in the background']],
+  'ai-video-qa': [['和提示词不符的', '人物或物体变形的', '镜头运动最自然的', '可以直接发布的'], ['Does not match the prompt', 'People or objects warp', 'Smoothest camera movement', 'Ready to publish']],
+  interview: [['嘉宾讲到核心观点的段落', '有情绪、有笑声的回答', '适合做开头金句的', '口误或停顿多的'], ['Guest states the key point', 'Emotional answers or laughter', 'A strong opening line', 'Many stumbles or pauses']],
+  event: [['全场气氛最热烈的', '舞台上的大合影', '嘉宾致辞', '适合做快剪的人群镜头'], ['Peak crowd energy', 'Group photo on stage', 'Guest speeches', 'Crowd shots for a fast montage']],
+  wedding: [['新人对视、牵手的', '亲友流泪或大笑', '交换戒指的特写', '适合做开场的空镜'], ['Couple looking at each other', 'Family crying or laughing', 'Ring exchange close-up', 'Opening establishing shots']],
+  product: [['产品特写、细节清楚的', '演示操作步骤的', '有包装开箱的', '背景干净可以做封面的'], ['Clear product close-ups', 'Shows the steps', 'Unboxing', 'Clean background for a cover']],
+  vlog: [['旅途风景空镜', '我对着镜头说话的', '吃东西的镜头', '适合做结尾的'], ['Scenery on the road', 'Me talking to camera', 'Eating shots', 'Good for the ending']],
+  'talking-head': [['讲得最顺的一条', '有手势和情绪的', '需要重录的', '适合做封面的表情'], ['The smoothest take', 'Gestures and emotion', 'Needs a re-take', 'Good facial expression for a cover']],
+  campus: [['校园建筑和标志性地点', '学生上课或讨论', '活动现场人多的', '适合招生宣传的'], ['Campus buildings and landmarks', 'Students in class or discussing', 'Busy event scenes', 'Good for admissions promos']],
+};
 function renderExamples() {
-  $('examples').replaceChildren(el('span', { text: t('examplesLabel') }), ...t('examples').split('|').map(x =>
-    el('button', { type: 'button', text: x, onclick: guard(() => runSmart(x)) })));
+  const pid = S.lib?.profile?.id, pick = EXAMPLES[pid] || EXAMPLES._, list = pick[lang === 'zh' ? 0 : 1];
+  $('examples').replaceChildren(el('span', { text: t('examplesLabel') }), ...list.map(x =>
+    el('button', { type: 'button', text: x, title: t('exampleTip'), onclick: guard(() => runSmart(x)) })));
 }
-$('openDrawer').onclick = openDrawer; $('runPill').onclick = openDrawer;
-$('drawerClose').onclick = closeDrawer; $('drawerBack').onclick = closeDrawer;
-addEventListener('keydown', e => { if (e.key === 'Escape' && $('drawer').classList.contains('open')) closeDrawer(); });
 $('askShown').onclick = guard(async () => {
   const ids = S.lib?.rows.map(x => x.id) || []; if (!ids.length) return;
   let question = $('query').value.trim();
@@ -690,5 +697,5 @@ await poll();
 setInterval(poll, 1000);
 setView('lib');
 if (!S.output) { try { S.output = localStorage.getItem('sift.lastCsv') || ''; } catch { } }
-try { if (S.output) { await loadLibrary(); $('query').focus(); } else { renderLibrary(); openDrawer(); } }
-catch { S.lib = null; renderLibrary(); openDrawer(); }
+try { if (S.output) { await loadLibrary(); $('query').focus(); } else { renderLibrary(); } }
+catch { S.lib = null; renderLibrary(); }
