@@ -63,6 +63,7 @@ const W = {
   speedPreview: ['有匹配的 DJI LRF 时，从相机预览生成代理，可节省读取和解码原片的时间。', 'When a matching DJI LRF is available, Sift builds the proxy from the camera preview to save read and decode time.'],
   speedTimeline: ['从原片生成代理，目标每 {s} 秒检查一段。长片会产生多次请求；遇到每分钟预算限制时会等待。', 'Sift builds a proxy from the original and aims to check one segment every {s} seconds. Longer clips need multiple requests and may wait for the per-minute budget.'],
   m_folder: ['素材文件夹', 'Source folder'], m_location: ['拍摄地点', 'Recorded place'],
+  batchNote: ['本批拍摄备注（可选）', 'Batch note (optional)'],
   dh_deep: ['逐段判断，标出可用区间和精华段，给同一段的多条 take 分组并挑出最好的一条；装了 Whisper 会转写。请求数会明显增加。', 'Checks every segment, marks usable and highlight ranges, groups repeated takes and picks the best; transcribes if Whisper is installed. Uses many more requests.'],
   readsScript: ['对照脚本或提示词', 'Checks script or prompt'], groupsTakes: ['自动 take 分组', 'Groups takes'],
   f_best_take: ['每组最好的一条', 'Best takes'], f_portrait: ['竖屏', 'Portrait'], f_landscape: ['横屏', 'Landscape'], f_log: ['Log 灰片', 'Log'], f_duplicate: ['重复', 'Duplicates'],
@@ -210,7 +211,7 @@ async function start() {
   field.reset();
   await api('start', { input: S.input, output: S.output, profile: S.profile, ffmpeg: S.ffmpeg, key: $('key').value.trim(),
     model: $('model').value.trim(), concurrency: Number($('concurrency').value) || 2, labels: $('labels').value, depth: S.depth,
-    trial: $('trial').checked, whisper: $('whisper').checked });
+    trial: $('trial').checked, whisper: $('whisper').checked, batch_note: $('batchNote').value.trim() });
   await poll();
 }
 function paint() {
@@ -387,7 +388,7 @@ function renderLibrary() {
     $('cards').replaceChildren(...lib.rows.map(r => {
       const choice = r.answers.filter(a => questionOf(a.id)?.type === 'choice').slice(0, 2).map(a => answerText(questionOf(a.id), a)).join(' / ');
       const img = r.thumb ? el('img', { src: thumbUrl(r), alt: '', loading: 'lazy' }) : el('div', { class: 'ph', html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="3" y="6" width="13" height="12" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg>' });
-      return el('button', { class: 'card' + (S.active === r.id ? ' active' : ''), type: 'button', onclick: () => { S.active = r.id; renderLibrary(); } },
+      const card = el('button', { class: 'card' + (S.active === r.id ? ' active' : ''), type: 'button', onclick: () => { S.active = r.id; renderLibrary(); } },
         el('div', { class: 'thumb' }, img, el('span', { class: 'dur', text: fmtDur(r.duration) }),
           el('span', { class: 'marks' }, r.flags.length ? el('span', { class: 'flagpill', text: r.flags.length > 1 ? `${r.flags[0]} +${r.flags.length - 1}` : r.flags[0] }) : null,
             r.review.length ? el('span', { class: 'reviewpill', text: t('review') }) : null,
@@ -395,7 +396,16 @@ function renderLibrary() {
           ['竖屏', 'Portrait'].includes(r.meta?.orientation) ? el('span', { class: 'orient', title: r.meta.orientation, html: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/></svg>' }) : null),
         el('div', { class: 'title', text: r.name, title: r.path }),
         el('div', { class: 'sub', text: r.folder, title: r.folder }),
-        el('div', { class: 'sub' }, scoreDots(r.score), el('span', { class: 'tag', text: choice || r.note || r.date })));
+        el('div', { class: 'sub' }, scoreDots(r.score), el('span', { class: 'tag', text: r.summary || choice || r.note || r.date })));
+      if (!r.frames?.length) return card;
+      const strip = el('div', { class: 'frame-strip' }, r.frames.map(frame =>
+        el('button', { type: 'button', title: fmtDur(frame.at), 'aria-label': r.name + ' ' + fmtDur(frame.at), onclick: () => {
+          S.active = r.id; renderLibrary();
+          const player = $('detail').querySelector('video');
+          const play = () => { player.currentTime = frame.at; player.play().catch(() => {}); };
+          if (player.readyState) play(); else player.addEventListener('loadedmetadata', play, { once: true });
+        } }, el('img', { loading: 'lazy', alt: '', src: thumbUrl(r) + '&frame=' + frame.index }), fmtDur(frame.at))));
+      return el('div', { class: 'clip-frames' }, card, strip);
     }));
   }
   renderDetail();
@@ -460,6 +470,8 @@ function renderDetail() {
     el('div', { class: 'detail-top' }, el('h3', { text: r.name }), el('button', { class: 'btn ghost', type: 'button', 'aria-label': t('close'), text: '×', onclick: () => { S.active = null; renderLibrary(); } })),
     el('div', { class: 'facts' }, facts, r.flags.map(f => el('span', { text: f }))), metaGrid,
     timeline(r, video), answersBox,
+    r.summary ? el('p', { text: r.summary }) : null,
+    r.batch_note ? el('p', { text: r.batch_note }) : null,
     r.transcript ? el('div', { class: 'transcript' }, el('b', { text: t('transcript') + ' ' }), r.transcript) : null,
     r.note ? el('p', { class: 'hint', text: r.note }) : null,
     el('div', { class: 'detail-actions' },

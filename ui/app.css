@@ -324,3 +324,8 @@ footer a { color: inherit; }
 .agent-tips h3 { margin: 0 0 8px; font: 500 17px var(--display); }
 .agent-tips li { color: var(--graphite); margin: 6px 0; }
 .card .sub, .meta-grid b { overflow-wrap: anywhere; }
+.clip-frames { min-width: 0; }
+.clip-frames > .card { width: 100%; }
+.frame-strip { display: flex; gap: 4px; margin-top: 4px; }
+.frame-strip button { flex: 1; min-width: 0; overflow: hidden; border-radius: 8px; cursor: pointer; }
+.frame-strip img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }

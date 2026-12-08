@@ -90,6 +90,8 @@ class Workspace:
                 args += ["--output-csv", data["output"]]
             if data.get("trial"):
                 args += ["--limit", "10"]
+            if data.get("batch_note"):
+                args.append("--batch-note=" + data["batch_note"])
             if data.get("whisper"):
                 args.append("--whisper")
             self.running, self.status = True, "running"
@@ -186,8 +188,15 @@ def question_meta(q):
 def describe_row(profile, row, lang, csv_file: Path):
     rid = item_id(row["file_path"])
     thumb = engine.thumb_path(csv_file, row["file_path"])
+    try:
+        stamps = json.loads(row.get("preview_times") or "[]")
+        frames = [{"index": i, "at": at} for i, at in enumerate(stamps[:3])
+                  if isinstance(at, (float, int)) and at >= 0 and engine.frame_path(thumb, i).is_file()]
+    except (ValueError, TypeError, KeyError):
+        frames = []
     view = {"id": rid, "path": row["file_path"], "name": row.get("file_name") or Path(row["file_path"]).name,
             "folder": row.get("source_folder") or engine.source_folder(row["file_path"]),
+            "frames": frames, "summary": row.get("shot_summary", ""), "batch_note": row.get("batch_note", ""),
             "duration": safe_float(row.get("duration_sec")), "date": row.get("shoot_date", ""),
             "resolution": row.get("resolution", ""), "note": row.get("note", ""),
             "transcript": row.get("transcript", ""), "thumb": thumb.is_file(),
@@ -432,6 +441,10 @@ def main(argv=None):
                     if name == "thumb":
                         csv_file = csv_path(query.get("csv", [""])[0])
                         thumb = engine.thumb_path(csv_file, str(path))
+                        index = query.get("frame", ["1"])[0]
+                        if index not in ("0", "1", "2"):
+                            return self.send_error(400)
+                        thumb = engine.frame_path(thumb, int(index))
                         if not thumb.is_file():
                             return self.send_error(404)
                         return self.send_file(thumb, "image/jpeg")

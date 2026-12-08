@@ -26,5 +26,5 @@ coll = COLLECT(gui, cli, a.binaries, a.datas, name="Sift")
 if sys.platform == "darwin":
     # A real Sift.app: double-click opens the workspace in the browser, no Terminal window.
     app = BUNDLE(coll, name="Sift.app", icon=icon, bundle_identifier="com.thinkdust.sift",
-                 info_plist={"CFBundleDisplayName": "Sift", "CFBundleShortVersionString": "1.1.0",
+                 info_plist={"CFBundleDisplayName": "Sift", "CFBundleShortVersionString": "1.2.0",
                              "LSUIElement": True, "NSHighResolutionCapable": True})

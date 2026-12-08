@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path, PureWindowsPath
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 if getattr(sys, "frozen", False):  # packaged app: resources unpacked by PyInstaller, settings next to the exe
     HERE = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
     APP_DIR = Path(sys.executable).resolve().parent
@@ -89,6 +89,30 @@ def _bilingual(value, where: str) -> dict:
 SAFE_ID = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
 
 
+def shot_questions():
+    facets = [
+        ("subject", "主体", "Subject", [
+            ("person", "一个人", "One person"), ("group", "多人", "Several people"),
+            ("building", "建筑", "Architecture"), ("scenery", "自然景观", "Landscape"),
+            ("object", "物品或设备", "Object or equipment"), ("screen", "屏幕或文字", "Screen or text")]),
+        ("action", "动作", "Action", [
+            ("talk", "讲话或交谈", "Speaking or conversing"), ("walk", "行走或奔跑", "Walking or running"),
+            ("work", "工作或学习", "Working or studying"), ("demo", "展示或操作物品", "Demonstrating or using an object"),
+            ("travel", "车辆行驶", "Vehicle in motion"), ("still", "主体静止", "Stationary subject")]),
+        ("setting", "环境", "Setting", [
+            ("campus", "校园室外", "Outdoor campus"), ("street", "街道或交通场所", "Street or transport"),
+            ("nature", "自然环境", "Natural setting"), ("study", "教室或图书馆", "Classroom or library"),
+            ("event", "活动现场", "Event venue"), ("home", "住宅内", "Home interior"),
+            ("indoor", "其他室内空间", "Other indoor space")])]
+    for key, zh, en, options in facets:
+        yield {"id": "sift_" + key, "type": "choice", "scope": "visual", "depth": "standard",
+               "label": {"zh": zh, "en": en},
+               "ask": {"zh": f"选择画面中占主导的{zh}，不清楚或没有匹配项时选其他。",
+                       "en": f"Choose the predominant visible {en.lower()}. Select other if unclear or unmatched."},
+               "options": {k: {"zh": z, "en": e} for k, z, e in
+                           [*options, ("other", "其他或不确定", "Other or uncertain")]}}
+
+
 def normalize_profile(raw: dict, source: Path) -> dict:
     where = source.name
     if not isinstance(raw, dict):
@@ -125,7 +149,10 @@ def normalize_profile(raw: dict, source: Path) -> dict:
             "default": str(tag.get("default", "")),
         })
     seen = set()
-    for q in raw.get("questions", []) or []:
+    configured = raw.get("questions") or []
+    if not configured:
+        raise ProfileError(f"{where}: 至少需要一个问题")
+    for q in [*configured, *shot_questions()]:
         qid = str(q.get("id", ""))
         if not SAFE_ID.match(qid) or qid in seen:
             raise ProfileError(f"{where}: 问题 id「{qid}」需唯一，且为小写英文标识")
@@ -206,7 +233,7 @@ BASE_COLUMNS = ("file_path", "file_name", "source_folder", "rel_path", "card", "
                 "shoot_date", "shoot_time")
 TECH_COLUMNS = ("duration_sec", "orientation", "resolution", "fps", "video_codec", "bitrate_mbps", "color",
                 "camera", "timecode", "audio_channels", "gps", "location_name", "file_size_mb", "context_file", "note")
-TAIL_COLUMNS = ("usable_ranges", "highlight_ranges", "take_group", "best_take", "flags", "needs_review", "reviewed",
+TAIL_COLUMNS = ("shot_summary", "batch_note", "preview_times", "usable_ranges", "highlight_ranges", "take_group", "best_take", "flags", "needs_review", "reviewed",
                 "rating", "status", "used_in", "notes", "transcript", "model", "template_version", "analyzed_at")
 WORKFLOW_FIELDS = ("rating", "status", "used_in", "notes")
 
@@ -591,12 +618,23 @@ def thumb_path(csv_path: Path, video_key: str) -> Path:
     return thumb_dir(csv_path) / f"{digest}.jpg"
 
 
-async def make_thumbnail(ffmpeg: Path, source: Path, duration: float, target: Path):
+async def make_thumbnail(ffmpeg: Path, source: Path, duration: float, target: Path, *, at=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     await media_command(
         ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-        "-ss", f"{max(0.0, duration / 3):.2f}", "-i", source, "-frames:v", "1",
+        "-ss", f"{duration / 3 if at is None else at:.3f}", "-i", source, "-frames:v", "1",
         "-vf", "scale=480:-2", "-q:v", "5", target, timeout=60)
+
+
+def frame_path(cover: Path, index: int) -> Path:
+    return cover if index == 1 else cover.with_name(f"{cover.stem}-{index}.jpg")
+
+
+async def preview_frames(ffmpeg, source, duration, cover, interval):
+    stamps = [math.floor(duration * fraction / interval) * interval for fraction in (0.1, 0.5, 0.9)]
+    for i, stamp in enumerate(stamps):
+        await make_thumbnail(ffmpeg, source, duration, frame_path(cover, i), at=stamp)
+    return json.dumps(stamps)
 
 
 async def cut(ffmpeg: Path, proxy: Path, start: float, seconds: float, *, picture: Path,
@@ -1001,6 +1039,12 @@ def fill_row(profile: dict, row: dict, answers: dict, lang: str, has_audio: bool
             row[qid] = text(q["options"][answer["choice"]]["label"], lang)
         else:
             row[qid] = round(1 + answer["score"], 3)
+    labels = []
+    for key in ("sift_subject", "sift_action", "sift_setting"):
+        a = answers.get(key, {})
+        if a.get("choice") not in (None, "other") and a.get("conf", 0) >= 0.6:
+            labels.append(row[key])
+    row["shot_summary"] = ("，" if lang == "zh" else " · ").join(labels)
     refresh_status(profile, row, lang)
 
 
@@ -1500,7 +1544,7 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
         stat = video.stat()
         modified = datetime.fromtimestamp(stat.st_mtime)
         row = {"file_path": str(path_key(video)), "profile": profile["id"], "depth": args.depth, "fingerprint": fp,
-               "duplicate_of": duplicate_of, "shoot_time": modified.strftime("%H:%M:%S"),
+               "duplicate_of": duplicate_of, "batch_note": args.batch_note, "shoot_time": modified.strftime("%H:%M:%S"),
                **folder_fields(video, args.input_dir, created.date() if created else None, modified.date(), profile),
                **meta, "model": args.model, "template_version": profile["version"], "analyzed_at": analyzed_at}
         duration = meta["duration_sec"]
@@ -1572,7 +1616,8 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
                 encode_time = asyncio.get_running_loop().time() - encode_start
                 notice(f"FFmpeg · {video.name} · {encode_time:.1f} s")
                 try:
-                    await make_thumbnail(tools["ffmpeg"], proxy, duration, thumbnail)
+                    row["preview_times"] = await preview_frames(tools["ffmpeg"], proxy, duration, thumbnail,
+                                                                 frame_interval or (2 if lite else 1))
                 except (OSError, RuntimeError, TimeoutError):
                     pass
             local_transcript_attempted = bool(frame_interval and whisper is not None and has_audio and not lite)
@@ -1727,6 +1772,7 @@ def main(argv=None, *, on_event=None, stop_requested=None, ffmpeg_dir=None, key_
     parser.add_argument("--whisper", action="store_true", help="对有人声的素材做本地转写（需另装 faster-whisper）")
     parser.add_argument("--json", action="store_true", help="结束时在标准输出打印 JSON 摘要（给 Agent 用）")
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--batch-note", default="", help="本次新增素材共用的拍摄备注 / batch note")
     parser.add_argument("--list-profiles", action="store_true", help="列出所有场景模板")
     parser.add_argument("--list-models", action="store_true", help="列出 API Key 可见的模型")
     parser.add_argument("--version", action="version", version=f"Sift {__version__}")
