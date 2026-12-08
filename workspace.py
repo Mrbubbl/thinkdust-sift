@@ -79,6 +79,10 @@ class Workspace:
                 raise ValueError("busy")
             if not data.get("input", "").strip():
                 raise ValueError("missing_input")
+            engine.load_env()
+            key = (data.get("key") or os.environ.get("GEMINI_API_KEY", "")).strip()
+            if key and not engine.valid_api_key_format(key):
+                raise ValueError("key_invalid_format")
             args = ["--input-dir", data["input"], "--profile", data["profile"], "--labels", data.get("labels", "zh"),
                     "--depth", data.get("depth") or "standard",
                     "--concurrency", str(int(data.get("concurrency") or 2)), "--model", data.get("model") or engine.DEFAULT_MODEL]
@@ -182,12 +186,13 @@ def question_meta(q):
 def describe_row(profile, row, lang, csv_file: Path):
     rid = item_id(row["file_path"])
     thumb = engine.thumb_path(csv_file, row["file_path"])
-    view = {"id": rid, "path": row["file_path"], "name": Path(row["file_path"]).name,
+    view = {"id": rid, "path": row["file_path"], "name": row.get("file_name") or Path(row["file_path"]).name,
+            "folder": row.get("source_folder") or engine.source_folder(row["file_path"]),
             "duration": safe_float(row.get("duration_sec")), "date": row.get("shoot_date", ""),
             "resolution": row.get("resolution", ""), "note": row.get("note", ""),
             "transcript": row.get("transcript", ""), "thumb": thumb.is_file(),
             "meta": {k: row.get(k, "") for k in ("orientation", "fps", "video_codec", "bitrate_mbps", "color", "camera",
-                                                  "timecode", "audio_channels", "gps", "card", "rel_path", "context_file",
+                                                  "timecode", "audio_channels", "gps", "location_name", "card", "rel_path", "context_file",
                                                   "duplicate_of", "depth", "shoot_time", "file_size_mb")},
             "work": {k: row.get(k, "") for k in engine.WORKFLOW_FIELDS},
             "take_group": row.get("take_group", ""), "best_take": row.get("best_take") == "TRUE",

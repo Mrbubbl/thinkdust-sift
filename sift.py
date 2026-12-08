@@ -22,10 +22,12 @@ import random
 import re
 import shutil
 import sys
+import subprocess
 import tempfile
+from collections import deque
 from dataclasses import dataclass
 from datetime import date, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 __version__ = "1.1.0"
 if getattr(sys, "frozen", False):  # packaged app: resources unpacked by PyInstaller, settings next to the exe
@@ -46,6 +48,10 @@ API_BASE = "https://generativelanguage.googleapis.com"
 DECISIONS_ENDPOINT = f"{API_BASE}/{API_VERSION}/decisions"
 INLINE_LIMIT = 15_000_000
 MAX_RETRIES = 4
+DECISION_TOKEN_BUDGET = 45_000
+DECISION_REQUEST_BUDGET = 180
+COMBINED_MEDIA_SECONDS = 240
+AUDIO_SAMPLE_SECONDS = 20
 FULL_FRAME_SECONDS = 30 * 60
 SPARSE_WINDOW_SECONDS = 70 * 60
 SPARSE_FPS = 0.2
@@ -196,10 +202,10 @@ def load_profiles(report=None) -> dict:
     return profiles
 
 
-BASE_COLUMNS = ("file_path", "file_name", "rel_path", "card", "fingerprint", "duplicate_of", "profile", "depth",
+BASE_COLUMNS = ("file_path", "file_name", "source_folder", "rel_path", "card", "fingerprint", "duplicate_of", "profile", "depth",
                 "shoot_date", "shoot_time")
 TECH_COLUMNS = ("duration_sec", "orientation", "resolution", "fps", "video_codec", "bitrate_mbps", "color",
-                "camera", "timecode", "audio_channels", "gps", "file_size_mb", "context_file", "note")
+                "camera", "timecode", "audio_channels", "gps", "location_name", "file_size_mb", "context_file", "note")
 TAIL_COLUMNS = ("usable_ranges", "highlight_ranges", "take_group", "best_take", "flags", "needs_review", "reviewed",
                 "rating", "status", "used_in", "notes", "transcript", "model", "template_version", "analyzed_at")
 WORKFLOW_FIELDS = ("rating", "status", "used_in", "notes")
@@ -342,6 +348,11 @@ def folder_date(name: str, year: int) -> str | None:
     return None
 
 
+def source_folder(file_path: str) -> str:
+    path = PureWindowsPath(file_path) if "\\" in file_path else Path(file_path)
+    return str(path.parent)
+
+
 def folder_fields(video: Path, root: Path, created: date | None, modified: date, profile: dict) -> dict:
     try:
         relative = video.relative_to(root)
@@ -359,7 +370,7 @@ def folder_fields(video: Path, root: Path, created: date | None, modified: date,
                 break
     names = [folder.name for folder in reversed(folders)] + [video.stem]
     fields = {"shoot_date": shoot_date or (created or modified).isoformat(), "file_name": video.name,
-              "rel_path": relative.as_posix(), "card": card}
+              "source_folder": str(video.parent), "rel_path": relative.as_posix(), "card": card}
     for tag in profile["folder_tags"]:
         found = dict.fromkeys(value for name in names for key, value in tag["keywords"].items() if key in name)
         fields[tag["column"]] = ",".join(found) or tag["default"]
@@ -373,6 +384,7 @@ async def media_command(tool: Path, *args, timeout: float | None = None, progres
     process = await asyncio.create_subprocess_exec(
         str(tool), *progress_args, *map(str, args),
         stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
 
     async def read_progress():
@@ -400,6 +412,8 @@ async def media_command(tool: Path, *args, timeout: float | None = None, progres
         raise
     if process.returncode:
         message = error.decode("utf-8", errors="replace").strip()
+        if not message and os.name == "nt" and process.returncode & 0xFFFFFFFF == 0xC000013A:
+            message = "Windows interrupted this media process (STATUS_CONTROL_C_EXIT)"
         raise RuntimeError(f"{tool.stem} exit {process.returncode}: {message[-3000:]}")
     return output
 
@@ -478,7 +492,12 @@ async def probe(video: Path, ffprobe: Path, lang: str = "zh") -> tuple[dict, boo
         "video_codec": picture.get("codec_name", ""), "bitrate_mbps": bitrate, "color": color, "camera": camera,
         "timecode": ftags.get("timecode") or ptags.get("timecode") or "",
         "audio_channels": audio.get("channels", "") if audio else 0,
-        "gps": ftags.get("com.apple.quicktime.location.iso6709") or ftags.get("location") or ftags.get("location-eng") or "",
+        "gps": next((tags[key] for tags in (ftags, ptags)
+                     for key in ("com.apple.quicktime.location.iso6709", "location", "location-eng")
+                     if tags.get(key)), ""),
+        "location_name": next((tags[key] for tags in (ftags, ptags)
+                               for key in ("com.apple.quicktime.location.name", "location_name")
+                               if tags.get(key)), ""),
         "file_size_mb": round(video.stat().st_size / 1_000_000, 3),
     }
     if created:
@@ -486,12 +505,79 @@ async def probe(video: Path, ffprobe: Path, lang: str = "zh") -> tuple[dict, boo
     return row, audio is not None, created
 
 
-async def make_proxy(ffmpeg: Path, source: Path, target: Path, *, progress=None, lite=False):
+async def preview_proxy(video, meta, has_audio, ffmpeg, ffprobe, proxy, *, lite, frame_interval, progress):
+    """Try a camera preview only when it matches the original clip."""
+    for suffix in (".LRF", ".lrf"):
+        preview = video.with_suffix(suffix)
+        if not preview.is_file():
+            continue
+        try:
+            info, preview_audio, _ = await probe(preview, ffprobe)
+            width, height = map(int, info["resolution"].split("x"))
+            source_w, source_h = map(int, meta["resolution"].split("x"))
+            if (preview_audio != has_audio or info["audio_channels"] != meta["audio_channels"]
+                    or abs(info["duration_sec"] - meta["duration_sec"]) > 0.25
+                    or abs((width / height) / (source_w / source_h) - 1) > 0.02
+                    or min(width, height) < (240 if lite else 360)
+                    or info["file_size_mb"] >= meta["file_size_mb"]):
+                return False
+            await make_proxy(ffmpeg, preview, proxy, lite=lite, frame_interval=frame_interval,
+                             progress=progress)
+            return await proxy_has_coverage(ffprobe, proxy, meta["duration_sec"], has_audio, frame_interval)
+        except (OSError, RuntimeError, ValueError, KeyError, TimeoutError):
+            return False
+    return False
+
+
+async def dense_keyframes(ffprobe: Path, source: Path, duration: float, interval: float) -> bool:
+    """Sample the start, middle and end before using the keyframe decoder."""
+    for start in (0, duration / 2 - 3, duration - 7):
+        raw = await media_command(
+            ffprobe, "-v", "error", "-select_streams", "V:0",
+            "-read_intervals", f"{start:.3f}%+6", "-show_packets",
+            "-show_entries", "packet=pts_time,flags", "-of", "json", source, timeout=8,
+        )
+        timestamps = sorted({
+            float(packet["pts_time"]) for packet in json.loads(raw).get("packets", [])
+            if "K" in packet.get("flags", "") and packet.get("pts_time") not in (None, "N/A")
+        })
+        if len(timestamps) < 3 or timestamps[-1] - timestamps[0] < 3:
+            return False
+        if any(b - a > interval for a, b in zip(timestamps, timestamps[1:])):
+            return False
+    return True
+
+
+async def proxy_has_coverage(ffprobe: Path, proxy: Path, duration: float, has_audio: bool,
+                             frame_interval=None) -> bool:
+    raw = await media_command(
+        ffprobe, "-v", "error", "-show_entries", "stream=codec_type,duration",
+        "-of", "json", proxy, timeout=10,
+    )
+    lengths = {s["codec_type"]: float(s["duration"]) for s in json.loads(raw)["streams"]}
+    return lengths.get("video", 0) >= duration - max(3, frame_interval or 0) and (
+        not has_audio or lengths.get("audio", 0) >= duration - 3
+    )
+
+
+async def make_proxy(ffmpeg: Path, source: Path, target: Path, *, progress=None, lite=False,
+                     keyframes=False, seekable=False, frame_interval=None, hardware=None):
+    frame_rate = f"1/{frame_interval}" if frame_interval else ("0.5" if lite else "1")
+    height = 240 if lite else 360
+    decoder = ("-hwaccel", hardware) if hardware else ()
+    if hardware == "cuda":
+        decoder += ("-hwaccel_output_format", "cuda")
+    if keyframes:
+        decoder += ("-skip_frame", "nokey")
+    scale = (f"scale_cuda=-2:{height}:format=nv12,hwdownload,format=nv12"
+             if hardware == "cuda" else f"scale=-2:{height}")
     await media_command(
-        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i", source,
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+        *decoder, "-i", source,
         "-map", "0:V:0", "-map", "0:a:0?", "-map_metadata", "-1", "-map_chapters", "-1",
-        "-vf", "fps=0.5,scale=-2:240" if lite else "fps=1,scale=-2:360", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-vf", f"fps={frame_rate},{scale}", "-c:v", "libx264", "-pix_fmt", "yuv420p",
         "-crf", "32", "-preset", "ultrafast", "-threads:v", "2",
+        *(("-g", "8") if seekable else ()),
         "-c:a", "aac", "-ac", "1", "-ar", "16000", "-b:a", "32k",
         "-movflags", "+faststart", target, progress=progress)
 
@@ -527,6 +613,20 @@ async def cut(ffmpeg: Path, proxy: Path, start: float, seconds: float, *, pictur
                  "-b:a", "32k", audio]
     await media_command(ffmpeg, *args)
 
+
+async def sample_audio(ffmpeg: Path, proxy: Path, target: Path, start: float, end: float):
+    """Collect short sound samples from the start, middle and end of a long clip."""
+    length = min(AUDIO_SAMPLE_SECONDS, (end - start) / 3)
+    starts = (start, (start + end - length) / 2, end - length)
+    filters = [
+        f"[0:a:0]atrim=start={offset:.3f}:duration={length:.3f},asetpts=PTS-STARTPTS[a{index}]"
+        for index, offset in enumerate(starts)
+    ]
+    filters.append("[a0][a1][a2]concat=n=3:v=0:a=1[out]")
+    await media_command(ffmpeg, "-v", "error", "-nostdin", "-y", "-i", proxy,
+                        "-filter_complex", ";".join(filters), "-map", "[out]",
+                        "-c:a", "aac", "-ac", "1", "-ar", "16000", "-b:a", "32k", target)
+    return length * len(starts)
 
 # ---------------------------------------------------------------- Gemini Decisions
 
@@ -568,8 +668,31 @@ class Decider:
     def __init__(self, client, model, api_slots, announce, report_error, on_wait):
         self.client, self.model, self.api_slots = client, model, api_slots
         self.announce, self.report_error, self.on_wait = announce, report_error, on_wait
+        self.reservations = deque()
+        self.budget_lock = asyncio.Lock()
+        self.reported_input_tokens = 0
+        self.usage_responses = 0
 
-    async def ask(self, path: Path, media: dict, questions: dict, extra_text: str = "", on_stage=None) -> dict:
+    async def reserve(self, tokens: int):
+        if tokens > DECISION_TOKEN_BUDGET:
+            raise ValueError(f"单次请求预计 {tokens:,} tokens，超出免费模式预算，请缩小分析区间。")
+        loop = asyncio.get_running_loop()
+        while True:
+            async with self.budget_lock:
+                now = loop.time()
+                while self.reservations and now - self.reservations[0][0] >= 60:
+                    self.reservations.popleft()
+                used = sum(cost for _, cost in self.reservations)
+                if used + tokens <= DECISION_TOKEN_BUDGET and len(self.reservations) < DECISION_REQUEST_BUDGET:
+                    self.reservations.append((now, tokens))
+                    return
+                delay = max(0.05, 60 - (now - self.reservations[0][0]))
+            if self.on_wait:
+                self.on_wait(None, delay)
+            await asyncio.sleep(delay)
+
+    async def ask(self, path: Path, media: dict, questions: dict, extra_text: str = "", on_stage=None,
+                  *, seconds: float, has_audio: bool = False) -> dict:
         uploaded = None
         media = dict(media)
         try:
@@ -596,8 +719,20 @@ class Decider:
             if on_stage:
                 on_stage("analyze")
             self.announce()
-            result = await call_with_retry(lambda: self.client.decisions.create(
-                model=self.model, input=blocks, questions=questions), self.api_slots, self.on_wait)
+            video_fps = media.get("processing", {}).get("fps", 1) if media["type"] == "video" else 0
+            audio_rate = 36 if has_audio or media["type"] == "audio" else 0
+            text_bytes = len(extra_text.encode("utf-8")) + len(json.dumps(questions, ensure_ascii=False).encode("utf-8"))
+            tokens = math.ceil(seconds * (80 * video_fps + audio_rate) + text_bytes + 256)
+
+            async def request():
+                await self.reserve(tokens)
+                return await self.client.decisions.create(model=self.model, input=blocks, questions=questions)
+
+            result = await call_with_retry(request, self.api_slots, self.on_wait)
+            reported = getattr(getattr(result, "usage", None), "total_input_tokens", None)
+            if isinstance(reported, int):
+                self.reported_input_tokens += reported
+                self.usage_responses += 1
             return dict(result.answers or {})
         finally:
             if uploaded and uploaded.name:
@@ -712,8 +847,12 @@ def _seconds(value: str) -> float:
 
 async def decide(profile, decider: Decider, proxy: Path, duration: float, has_audio: bool, ffmpeg: Path,
                  media_slots: asyncio.Semaphore, lang: str, notify, on_stage=None, *, depth="standard",
-                 context: str = "") -> dict:
+                 context: str = "", frame_interval=None, transcript: str = "") -> dict:
     video_media = {"type": "video", "mime_type": "video/mp4", "resolution": "low"}
+    if frame_interval:
+        video_media["processing"] = {"type": "static", "fps": 1 / frame_interval}
+    elif depth == "lite":
+        video_media["processing"] = {"type": "static", "fps": 0.5}
     active = active_questions(profile, depth)
     all_questions = decision_questions(profile, lang, active)
     note = ""
@@ -726,10 +865,10 @@ async def decide(profile, decider: Decider, proxy: Path, duration: float, has_au
     if depth == "deep" and duration > FULL_FRAME_SECONDS:
         window = max(window, duration / MAX_TIMELINE_WINDOWS)
 
-    if window and duration > window * 1.2:
-        count = max(1, math.ceil(duration / window))
-        if count > MAX_TIMELINE_WINDOWS:
-            count = MAX_TIMELINE_WINDOWS
+    if window and (duration > window * 1.2 or duration > COMBINED_MEDIA_SECONDS):
+        proposed = max(1, math.ceil(duration / window))
+        count = max(min(proposed, MAX_TIMELINE_WINDOWS), math.ceil(duration / COMBINED_MEDIA_SECONDS))
+        if count < proposed:
             notify(f"素材较长，分段调整为约 {duration / count:.0f} 秒一段" if lang == "zh" else
                    f"Long clip: segments widened to about {duration / count:.0f} s")
         bounds = [(duration * i / count, duration * (i + 1) / count) for i in range(count)]
@@ -740,7 +879,8 @@ async def decide(profile, decider: Decider, proxy: Path, duration: float, has_au
             piece = workdir / f"w{index}.mp4"
             async with media_slots:
                 await cut(ffmpeg, proxy, start, end - start, picture=piece, keep_audio_in_picture=True)
-            answers = await decider.ask(piece, video_media, all_questions, note)
+            answers = await decider.ask(piece, video_media, all_questions, note,
+                                        seconds=end - start, has_audio=has_audio)
             piece.unlink(missing_ok=True)
             done[0] += 1
             if on_stage:
@@ -755,9 +895,10 @@ async def decide(profile, decider: Decider, proxy: Path, duration: float, has_au
             shutil.rmtree(workdir, ignore_errors=True)
         return combine(profile, list(parts), timeline=True)
 
-    if duration <= FULL_FRAME_SECONDS:
+    if duration <= COMBINED_MEDIA_SECONDS:
         try:
-            answers = await decider.ask(proxy, video_media, all_questions, note, on_stage=on_stage)
+            answers = await decider.ask(proxy, video_media, all_questions, note, on_stage=on_stage,
+                                        seconds=duration, has_audio=has_audio)
             parsed = parse_answers(profile, answers)
             if window or depth == "deep":  # one short clip still gets its ranges
                 return combine(profile, [(0.0, duration, parsed)], timeline=True)
@@ -777,21 +918,37 @@ async def decide(profile, decider: Decider, proxy: Path, duration: float, has_au
             with tempfile.TemporaryDirectory(prefix="tracks-", dir=proxy.parent) as name:
                 picture = Path(name) / "picture.mp4"
                 audio = Path(name) / "audio.m4a" if has_audio and sound_questions else None
+                audio_seconds = end - start
                 async with media_slots:
                     if on_stage:
                         on_stage("split", start / duration)
-                    await cut(ffmpeg, proxy, start, end - start, picture=picture, audio=audio)
+                    await cut(ffmpeg, proxy, start, end - start, picture=picture,
+                              audio=None if frame_interval else audio)
+                    if audio is not None and frame_interval:
+                        audio_seconds = await sample_audio(ffmpeg, proxy, audio, start, end)
                 sound, hint = {}, ""
                 if audio is not None:
-                    sound = await decider.ask(audio, {"type": "audio", "mime_type": "audio/m4a"}, sound_questions, note)
+                    sound_note = note
+                    if frame_interval:
+                        sound_note += "\n" + ("仅根据实际音频样本判断收音和声音类型。" if lang == "zh" else
+                                               "Judge sound quality and type from the audio excerpts.")
+                    sound = await decider.ask(audio, {"type": "audio", "mime_type": "audio/m4a"},
+                                              sound_questions, sound_note, seconds=audio_seconds)
                     parsed = parse_answers(profile, sound)
                     hint = "; ".join(f"{text(q['label'], lang)}: {describe(q, parsed[q['id']], lang)}"
                                      for q in profile["questions"] if q["id"] in parsed)
                 image = {}
                 if picture_questions:
-                    media = {**video_media, "processing": {"type": "static", "fps": SPARSE_FPS}}
+                    media = {**video_media, "processing": {"type": "static", "fps": min(
+                        SPARSE_FPS, 1 / frame_interval if frame_interval else SPARSE_FPS,
+                    )}}
                     extra = (("独立音轨的判断：" if lang == "zh" else "Separate audio track: ") + hint) if hint else ""
-                    image = await decider.ask(picture, media, picture_questions, "\n\n".join(x for x in (extra, note) if x))
+                    excerpt = transcript_excerpt(transcript)
+                    if excerpt:
+                        excerpt = ("本机转写摘录：" if lang == "zh" else "Local transcript excerpts: ") + excerpt
+                    image = await decider.ask(picture, media, picture_questions,
+                                              "\n\n".join(x for x in (extra, note, excerpt) if x),
+                                              seconds=end - start)
                 return [(start, end, parse_answers(profile, {**sound, **image}))]
         except Exception as exc:
             if not is_context_limit(exc) or end - start <= MIN_WINDOW_SECONDS:
@@ -800,7 +957,7 @@ async def decide(profile, decider: Decider, proxy: Path, duration: float, has_au
             notify(f"输入超限，缩短 {start:.0f}–{end:.0f} 秒的区间后重试")
             return await window_answers(start, middle) + await window_answers(middle, end)
 
-    count = math.ceil(duration / SPARSE_WINDOW_SECONDS)
+    count = math.ceil(duration / (SPARSE_WINDOW_SECONDS if frame_interval else 600))
     parts = []
     for index in range(count):
         parts += await window_answers(duration * index / count, duration * (index + 1) / count)
@@ -897,6 +1054,15 @@ def speech_language(profile: dict, row: dict):
                 multilingual |= code == "mixed"
                 language = None if code == "mixed" else code
     return has_speech, language, multilingual
+
+
+def transcript_excerpt(transcript: str) -> str:
+    raw = transcript.encode("utf-8")
+    if len(raw) <= 6_000:
+        return transcript
+    middle = len(raw) // 2
+    return "\n…\n".join(part.decode("utf-8", errors="ignore") for part in
+                         (raw[:2000], raw[middle-1000:middle+1000], raw[-2000:]))
 
 
 class Whisper:
@@ -1030,6 +1196,7 @@ class Catalog:
         for row in rows:
             if row.get("file_path"):
                 row.setdefault("file_name", Path(row["file_path"]).name)
+                row.setdefault("source_folder", source_folder(row["file_path"]))
                 self.write(csv_bytes(row.get(c) or "" for c in self.columns))
         self.migrated = True
 
@@ -1247,8 +1414,12 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
             tqdm.write(line, file=sys.stderr)
 
     def on_wait(status, delay):
-        notice(f"接口限流或繁忙（{status}），{delay:.0f} 秒后重试" if lang == "zh" else
-               f"API busy or rate limited ({status}); retrying in {delay:.0f} s")
+        if status is None:
+            notice(f"本地请求预算等待 {delay:.0f} 秒" if lang == "zh" else
+                   f"Waiting {delay:.0f} s for local request budget")
+        else:
+            notice(f"接口限流或繁忙（{status}），{delay:.0f} 秒后重试" if lang == "zh" else
+                   f"API busy or rate limited ({status}); retrying in {delay:.0f} s")
         emit("throttle", seconds=round(delay))
 
     announced = False
@@ -1268,44 +1439,54 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
 
     decider = Decider(client, args.model, api_slots, announce,
                       lambda exc: notice(str(exc)), on_wait)
-    max_candidates = args.limit or math.inf
-    pending, seen, seen_fp = [], set(catalog.done), dict(catalog.fingerprints)
+    hardware = {"darwin": "videotoolbox", "win32": "cuda"}.get(sys.platform)
+    if hardware == "cuda" and not shutil.which("nvidia-smi"):
+        hardware = None
+    if hardware:
+        try:
+            accelerators = await media_command(tools["ffmpeg"], "-hide_banner", "-hwaccels", timeout=5)
+            if hardware.encode() not in accelerators.split():
+                hardware = None
+        except (OSError, RuntimeError, TimeoutError):
+            hardware = None
+    seen, seen_fp = set(catalog.done), dict(catalog.fingerprints)
     cataloged = {str(p) for p in catalog.done}
-    stats.duplicates = 0
-    emit("scan", scanned=0, existing=0)
-    for video in scan_videos(args.input_dir, lambda exc: log_error(Path(exc.filename or args.input_dir), exc, "scan"),
-                             profile["exclude_folders"]):
-        stats.scanned += 1
-        if on_event and stats.scanned % 50 == 0:
-            emit("scan", scanned=stats.scanned, existing=stats.existing)
-            await asyncio.sleep(0)
-        try:
-            key = path_key(video)
-        except (OSError, RuntimeError) as exc:
-            log_error(video, exc, "path")
-            continue
-        if key in seen:
-            stats.existing += 1
-            continue
-        if len(pending) >= max_candidates:
-            continue
-        try:
-            fp = await asyncio.to_thread(fingerprint, video)
-        except OSError as exc:
-            log_error(video, exc, "read")
-            continue
-        first = seen_fp.get(fp)
-        if first and first in cataloged and not Path(first).exists():
-            stats.existing += 1  # same file, moved or on another drive letter
-            continue
-        pending.append((video, fp, first or ""))
-        seen.add(key)
-        seen_fp.setdefault(fp, str(key))
+    total = 0
 
-    emit("ready", scanned=stats.scanned, existing=stats.existing, total=len(pending), seconds=0)
-    notice(f"扫描 {stats.scanned} 条视频，已有 {stats.existing} 条，本次处理 {len(pending)} 条（{args.depth}）" if lang == "zh" else
-           f"Found {stats.scanned} videos, {stats.existing} already done, {len(pending)} to process ({args.depth})")
-    pending_iter = iter(pending)
+    async def candidates():
+        nonlocal total
+        emit("scan", scanned=0, existing=0)
+        for video in scan_videos(args.input_dir, lambda exc: log_error(Path(exc.filename or args.input_dir), exc, "scan"),
+                                 profile["exclude_folders"]):
+            stats.scanned += 1
+            if on_event and stats.scanned % 50 == 0:
+                emit("scan", scanned=stats.scanned, existing=stats.existing)
+                await asyncio.sleep(0)
+            try:
+                key = path_key(video)
+            except (OSError, RuntimeError) as exc:
+                log_error(video, exc, "path")
+                continue
+            if key in seen:
+                stats.existing += 1
+                continue
+            try:
+                fp = await asyncio.to_thread(fingerprint, video)
+            except OSError as exc:
+                log_error(video, exc, "read")
+                continue
+            first = seen_fp.get(fp)
+            if first and first in cataloged and not Path(first).exists():
+                stats.existing += 1  # same file, moved or on another drive letter
+                continue
+            seen.add(key)
+            seen_fp.setdefault(fp, str(key))
+            total += 1
+            emit("ready", scanned=stats.scanned, existing=stats.existing, total=total)
+            yield video, fp, first or ""
+            if args.limit and total >= args.limit:
+                break
+
     analyzed_at = datetime.now().astimezone().isoformat(timespec="seconds")
 
     async def process(video: Path, fp: str, duplicate_of: str) -> dict:
@@ -1323,10 +1504,13 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
                **folder_fields(video, args.input_dir, created.date() if created else None, modified.date(), profile),
                **meta, "model": args.model, "template_version": profile["version"], "analyzed_at": analyzed_at}
         duration = meta["duration_sec"]
-        try:
-            await make_thumbnail(tools["ffmpeg"], video, duration, thumb_path(args.output_csv, row["file_path"]))
-        except Exception:
-            pass
+        thumbnail = thumb_path(args.output_csv, row["file_path"])
+        if duplicate_of or duration < profile["min_seconds"]:
+            try:
+                async with media_slots:
+                    await make_thumbnail(tools["ffmpeg"], video, duration, thumbnail)
+            except (OSError, RuntimeError, TimeoutError):
+                pass
         if duplicate_of:
             row["note"] = ("与另一条素材完全相同，未重复分析" if lang == "zh" else "Identical to another clip; not analyzed again")
             return row
@@ -1343,12 +1527,66 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
         try:
             async with media_slots:
                 stage("encode", 0)
-                await make_proxy(tools["ffmpeg"], video, proxy, lite=args.depth == "lite",
-                                 progress=(lambda s: stage("encode", min(s / duration, 1))) if on_event else None)
+                lite = args.depth == "lite"
+                seekable = args.depth == "deep" or (not lite and bool(profile["timeline_seconds"]))
+                frame_interval = (30 if lite else 15) if duration >= 15 * 60 and not seekable else None
+                if frame_interval:
+                    notice(f"长片整理：每 {frame_interval} 秒取一帧，保留完整音轨" if lang == "zh" else
+                           f"Long-clip cataloging: one frame every {frame_interval}s, with full audio")
+                progress_update = (lambda s: stage("encode", min(s / duration, 1))) if on_event else None
+                fast = False
+                encode_start = asyncio.get_running_loop().time()
+                if not seekable:
+                    fast = await preview_proxy(video, meta, has_audio, tools["ffmpeg"], tools["ffprobe"],
+                                               proxy, lite=lite, frame_interval=frame_interval, progress=progress_update)
+                used_preview = fast
+                if not fast and duration >= 20 and not seekable:
+                    try:
+                        fast = await dense_keyframes(tools["ffprobe"], video, duration, 2.05 if lite else 1.05)
+                        if fast:
+                            await make_proxy(tools["ffmpeg"], video, proxy, lite=lite,
+                                             keyframes=True, progress=progress_update, frame_interval=frame_interval)
+                            fast = await proxy_has_coverage(tools["ffprobe"], proxy, duration, has_audio, frame_interval)
+                    except (OSError, RuntimeError, ValueError, KeyError, TimeoutError):
+                        fast = False
+                if used_preview:
+                    notice(f"DJI LRF · {video.name}")
+                elif fast:
+                    notice("已使用关键帧快速代理" if lang == "zh" else "Used keyframe proxy encoding")
+                else:
+                    if hardware:
+                        stage("encode", 0)
+                        try:
+                            await make_proxy(tools["ffmpeg"], video, proxy, lite=lite, seekable=seekable,
+                                             progress=progress_update, frame_interval=frame_interval, hardware=hardware)
+                            fast = await proxy_has_coverage(tools["ffprobe"], proxy, duration, has_audio, frame_interval)
+                        except (OSError, RuntimeError, ValueError, KeyError, TimeoutError):
+                            fast = False
+                        if fast:
+                            name = "VideoToolbox" if hardware == "videotoolbox" else "NVIDIA"
+                            notice(f"已通过 {name} 生成代理" if lang == "zh" else f"Encoded proxy via {name}")
+                if not fast:
+                    stage("encode", 0)
+                    await make_proxy(tools["ffmpeg"], video, proxy, lite=lite, seekable=seekable,
+                                     progress=progress_update, frame_interval=frame_interval)
+                encode_time = asyncio.get_running_loop().time() - encode_start
+                notice(f"FFmpeg · {video.name} · {encode_time:.1f} s")
+                try:
+                    await make_thumbnail(tools["ffmpeg"], proxy, duration, thumbnail)
+                except (OSError, RuntimeError, TimeoutError):
+                    pass
+            local_transcript_attempted = bool(frame_interval and whisper is not None and has_audio and not lite)
+            if local_transcript_attempted:
+                stage("transcribe")
+                try:
+                    row["transcript"] = await whisper.transcribe(proxy, None, True)
+                except Exception as exc:
+                    log_error(video, exc, "transcribe")
             answers = await decide(profile, decider, proxy, duration, has_audio, tools["ffmpeg"], media_slots,
-                                   lang, notice, stage if on_event else None, depth=args.depth, context=context)
+                                   lang, notice, stage if on_event else None, depth=args.depth, context=context,
+                                   frame_interval=frame_interval, transcript=row.get("transcript", ""))
             fill_row(profile, row, answers, lang, has_audio)
-            if whisper is not None and has_audio and args.depth != "lite":
+            if whisper is not None and has_audio and args.depth != "lite" and not local_transcript_attempted:
                 speech, language, multilingual = speech_language(profile, row)
                 if speech:
                     stage("transcribe")
@@ -1358,43 +1596,62 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
             shutil.rmtree(temporary, ignore_errors=True)
 
     started = asyncio.get_running_loop().time()
-    with tqdm(total=len(pending), desc="Sift", unit="clip", disable=bool(on_event)) as progress:
+    with tqdm(total=None, desc="Sift", unit="clip", disable=bool(on_event)) as progress:
         processed = 0
 
-        async def worker():
+        async def worker(video, fp, duplicate_of):
             nonlocal processed
-            for video, fp, duplicate_of in pending_iter:
-                row = None
-                try:
-                    row = await process(video, fp, duplicate_of)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    log_error(video, exc, "process")
-                else:
-                    catalog.append(row)
-                    stats.added += 1
-                    stats.flagged += bool(row.get("flags"))
-                    stats.review += bool(row.get("needs_review"))
-                    stats.duplicates += bool(row.get("duplicate_of"))
-                processed += 1
-                progress.update()
-                emit("item_done", path=str(video), name=video.name, processed=processed,
-                     elapsed=round(asyncio.get_running_loop().time() - started, 1),
-                     clip_flags=(row or {}).get("flags", ""), clip_review=bool((row or {}).get("needs_review")),
-                     ok=row is not None, **vars(stats))
+            row = None
+            try:
+                row = await process(video, fp, duplicate_of)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log_error(video, exc, "process")
+            else:
+                catalog.append(row)
+                stats.added += 1
+                stats.flagged += bool(row.get("flags"))
+                stats.review += bool(row.get("needs_review"))
+                stats.duplicates += bool(row.get("duplicate_of"))
+            processed += 1
+            progress.update()
+            emit("item_done", path=str(video), name=video.name, processed=processed,
+                 elapsed=round(asyncio.get_running_loop().time() - started, 1),
+                 clip_flags=(row or {}).get("flags", ""), clip_review=bool((row or {}).get("needs_review")),
+                 ok=row is not None, **vars(stats))
 
-        await asyncio.gather(*(worker() for _ in range(min(args.concurrency, len(pending)) or 1)))
+        tasks = set()
+        try:
+            async for item in candidates():
+                tasks.add(asyncio.create_task(worker(*item)))
+                if len(tasks) >= args.concurrency:
+                    finished, tasks = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                    await asyncio.gather(*finished)
+            progress.total = total
+            emit("ready", scanned=stats.scanned, existing=stats.existing, total=total)
+            if tasks:
+                await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
 
     notice(f"完成：新增 {stats.added}，跳过 {stats.existing}，需要注意 {stats.flagged}，"
            f"待复核 {stats.review}，出错 {stats.errors}" if lang == "zh" else
            f"Done: {stats.added} added, {stats.existing} skipped, {stats.flagged} flagged, "
            f"{stats.review} to review, {stats.errors} errors")
     notice(f"CSV · {args.output_csv}")
+    if decider.usage_responses:
+        notice(f"Gemini 已报告的输入 tokens：{decider.reported_input_tokens:,}（{decider.usage_responses} 次响应）"
+               if lang == "zh" else
+               f"Gemini reported {decider.reported_input_tokens:,} input tokens across {decider.usage_responses} responses")
     if stats.errors:
         notice(f"{'错误日志' if lang == 'zh' else 'Error log'} · {error_log}")
     LAST_SUMMARY.clear()
     LAST_SUMMARY.update(csv=str(args.output_csv), profile=profile["id"], depth=args.depth, errors_log=str(error_log),
+                        reported_input_tokens=decider.reported_input_tokens, usage_responses=decider.usage_responses,
                         **vars(stats))
     return int(bool(stats.errors))
 
@@ -1430,8 +1687,14 @@ def load_env():
         load_dotenv(candidate, encoding="utf-8-sig")
 
 
+def valid_api_key_format(key: str) -> bool:
+    return bool(key) and all(33 <= ord(char) <= 126 for char in key)
+
+
 def save_api_key(key: str) -> Path:
     """Remember the Gemini key for this user (also read by the agent server)."""
+    if not valid_api_key_format(key.strip()):
+        raise ValueError("key_invalid_format")
     USER_HOME.mkdir(parents=True, exist_ok=True)
     target = USER_HOME / ".env"
     lines = []
@@ -1504,6 +1767,8 @@ def main(argv=None, *, on_event=None, stop_requested=None, ffmpeg_dir=None, key_
     if client_factory is None:
         if not api_key:
             parser.error("请在 .env 或环境变量里设置 GEMINI_API_KEY")
+        if not valid_api_key_format(api_key):
+            parser.error("Gemini API Key 格式无效，请从 Google AI Studio 复制实际密钥。")
         try:
             from google import genai
             from google.genai import types
@@ -1516,6 +1781,7 @@ def main(argv=None, *, on_event=None, stop_requested=None, ffmpeg_dir=None, key_
             return genai.Client(api_key=api_key, vertexai=False, http_options=options).aio
 
     async def execute():
+        started = asyncio.get_running_loop().time()
         async with client_factory() as client:
             if not callable(getattr(getattr(client, "decisions", None), "create", None)):
                 raise RuntimeError("SDK 缺少 Decisions API，请安装 google-genai>=3.2")
@@ -1537,6 +1803,10 @@ def main(argv=None, *, on_event=None, stop_requested=None, ffmpeg_dir=None, key_
                 if groups:
                     say(f"找到 {groups} 组重复拍摄，已标出每组最好的一条" if args.labels == "zh" else
                         f"Found {groups} groups of takes and marked the best of each")
+            elapsed = round(asyncio.get_running_loop().time() - started, 1)
+            LAST_SUMMARY["elapsed_seconds"] = elapsed
+            say(f"整批总耗时 {elapsed:.1f} 秒（新增 {LAST_SUMMARY['added']} 条）" if args.labels == "zh" else
+                f"Batch elapsed time: {elapsed:.1f} s ({LAST_SUMMARY['added']} added)")
             return code
 
     async def run():

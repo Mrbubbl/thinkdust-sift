@@ -136,3 +136,9 @@ Open the **Agents** tab in the app and click **Connect** next to Codex, Antigrav
 ---
 
 Sift · [ThinkDust AI](https://thinkdustai.com) · MIT License
+
+### Processing speed and clip locations
+
+Lite and non-timeline Standard runs can build a proxy from a matching DJI LRF. Timeline templates such as Privacy Check build from the original and send multiple segment requests. Privacy Check targets 10-second segments in Standard mode. The run log distinguishes local budget waits from service retries and reports batch elapsed time.
+
+Library cards and the CSV include the source folder. When the original contains supported location tags, the CSV also includes recorded coordinates (`gps`) and a place name (`location_name`). Missing tags leave these fields empty. Sift makes no external address lookup.

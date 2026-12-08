@@ -323,3 +323,4 @@ footer a { color: inherit; }
 .agent-tips { margin-top: 26px; background: var(--white); border-radius: var(--r-lg); padding: 20px 24px; }
 .agent-tips h3 { margin: 0 0 8px; font: 500 17px var(--display); }
 .agent-tips li { color: var(--graphite); margin: 6px 0; }
+.card .sub, .meta-grid b { overflow-wrap: anywhere; }

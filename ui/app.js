@@ -3,6 +3,7 @@ const W = {
   tagline: ['筛片', 'footage triage'],
   viewRun: ['筛选', 'Sift'], viewLib: ['素材库', 'Library'], viewAgents: ['接入 Agent', 'Agents'],
   saveKey: ['记住', 'Remember'], keySaved: ['已记住，下次不用再填；Agent 调用时也会用这个 Key', 'Saved; the app and your agents will use it from now on'], key_empty: ['先填入 API Key', 'Enter the API key first'],
+  key_invalid_format: ['API Key 含有中文、全角字符或空格，请从 Google AI Studio 重新复制实际密钥。', 'The API key contains unsupported characters. Copy the actual key from Google AI Studio.'],
   agentsTitle: ['把 Sift 接进你的 Agent', 'Use Sift from your agent'],
   agentsSub: ['接入后，可以直接让 Codex、Antigravity、WorkBuddy 或 Claude 帮你跑筛选、查结果、导出给剪辑软件。点「一键接入」会写入对应的配置文件（原文件会先备份成 .bak），然后重启那个应用即可。', 'Once connected, ask Codex, Antigravity, WorkBuddy or Claude to sift folders, query results and export for your editor. "Connect" writes the agent\'s config file (backing it up as .bak first); then restart that app.'],
   connect: ['一键接入', 'Connect'], reconnect: ['重新写入', 'Write again'], copy: ['复制配置', 'Copy config'], copyCmd: ['复制命令', 'Copy command'],
@@ -59,6 +60,9 @@ const W = {
   d_lite: ['轻度', 'Lite'], d_standard: ['标准', 'Standard'], d_deep: ['深度', 'Deep'],
   dh_lite: ['只问最关键的几道题，用更低清的代理。最快、最省额度，适合先过一遍大量素材。', 'Only the key questions on a lower-resolution proxy. Fastest and cheapest; good for a first pass over a lot of footage.'],
   dh_standard: ['问完整的问题清单。大多数时候用这一档。', 'The full question list. Right for most runs.'],
+  speedPreview: ['有匹配的 DJI LRF 时，从相机预览生成代理，可节省读取和解码原片的时间。', 'When a matching DJI LRF is available, Sift builds the proxy from the camera preview to save read and decode time.'],
+  speedTimeline: ['从原片生成代理，目标每 {s} 秒检查一段。长片会产生多次请求；遇到每分钟预算限制时会等待。', 'Sift builds a proxy from the original and aims to check one segment every {s} seconds. Longer clips need multiple requests and may wait for the per-minute budget.'],
+  m_folder: ['素材文件夹', 'Source folder'], m_location: ['拍摄地点', 'Recorded place'],
   dh_deep: ['逐段判断，标出可用区间和精华段，给同一段的多条 take 分组并挑出最好的一条；装了 Whisper 会转写。请求数会明显增加。', 'Checks every segment, marks usable and highlight ranges, groups repeated takes and picks the best; transcribes if Whisper is installed. Uses many more requests.'],
   readsScript: ['对照脚本或提示词', 'Checks script or prompt'], groupsTakes: ['自动 take 分组', 'Groups takes'],
   f_best_take: ['每组最好的一条', 'Best takes'], f_portrait: ['竖屏', 'Portrait'], f_landscape: ['横屏', 'Landscape'], f_log: ['Log 灰片', 'Log'], f_duplicate: ['重复', 'Duplicates'],
@@ -168,7 +172,9 @@ function renderDepth() {
     onclick: () => { S.depth = d; localStorage.setItem('sift-depth', d); renderTemplates(); paint(); },
   }, el('b', {}, el('span', { class: 'pips' }, [0, 1, 2].map(k => el('i', { class: k <= i ? 'on' : '' }))), t('d_' + d)),
     el('span', { text: `${p.questions.filter(q => RANK[q.depth || 'standard'] <= i).length} ${t('questions')}` }))));
-  $('depthHint').textContent = t('dh_' + S.depth);
+  const segment = S.depth === 'lite' ? 0 : p.timeline || (S.depth === 'deep' ? 15 : 0);
+  $('depthHint').textContent = t('dh_' + S.depth) + ' ' + (segment
+    ? t('speedTimeline').replace('{s}', segment) : t('speedPreview'));
 }
 
 /* ------------------------------------------------ step 2: paths */
@@ -197,6 +203,8 @@ async function suggestCsv() {
 async function start() {
   if (S.state.running) { await api('stop', {}); S.stopPending = true; paint(); return; }
   if (!(S.health.key || $('key').value.trim())) return dialog(t('keyMissingTitle'), t('keyMissing'));
+  S.health = await api('health', { ffmpeg: S.ffmpeg });
+  renderHealth();
   if (!S.health.ffmpeg) return dialog(t('ffMissingTitle'), t('ffMissing'));
   if (!S.input) return toast(t('missing_input'));
   field.reset();
@@ -386,6 +394,7 @@ function renderLibrary() {
             r.best_take ? el('span', { class: 'bestpill', text: t('best') }) : null),
           ['竖屏', 'Portrait'].includes(r.meta?.orientation) ? el('span', { class: 'orient', title: r.meta.orientation, html: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/></svg>' }) : null),
         el('div', { class: 'title', text: r.name, title: r.path }),
+        el('div', { class: 'sub', text: r.folder, title: r.folder }),
         el('div', { class: 'sub' }, scoreDots(r.score), el('span', { class: 'tag', text: choice || r.note || r.date })));
     }));
   }
@@ -430,7 +439,7 @@ function renderDetail() {
   renderDetailAnswers();
   const m = r.meta || {};
   const facts = [fmtDur(r.duration), r.resolution, m.orientation, r.date + (m.shoot_time ? ' ' + m.shoot_time : '')].filter(Boolean).map(x => el('span', { text: x }));
-  const metaPairs = [['m_camera', m.camera], ['m_fps', m.fps && `${Number(m.fps).toFixed(2).replace(/\.?0+$/, '')} fps`], ['m_codec', m.video_codec && `${m.video_codec}${m.bitrate_mbps ? ' · ' + m.bitrate_mbps + ' Mbps' : ''}`],
+  const metaPairs = [['m_folder', r.folder], ['m_location', m.location_name], ['m_camera', m.camera], ['m_fps', m.fps && `${Number(m.fps).toFixed(2).replace(/\.?0+$/, '')} fps`], ['m_codec', m.video_codec && `${m.video_codec}${m.bitrate_mbps ? ' · ' + m.bitrate_mbps + ' Mbps' : ''}`],
     ['m_color', m.color], ['m_card', m.card], ['m_tc', m.timecode], ['m_gps', m.gps], ['m_script', m.context_file], ['take', r.take_group && `${r.take_group}${r.best_take ? ' · ' + t('best') : ''}`],
     ['m_dup', m.duplicate_of], ['m_depth', m.depth && t('d_' + m.depth)]].filter(([, v]) => v);
   const metaGrid = el('div', { class: 'meta-grid' }, metaPairs.map(([k, v]) => el('span', {}, t(k) + ' ', el('b', { text: v }))));
@@ -509,7 +518,7 @@ addEventListener('keydown', e => {
 /* ------------------------------------------------ wiring */
 $('lang').onclick = () => { lang = lang === 'zh' ? 'en' : 'zh'; localStorage.setItem('sift-lang', lang); translate(); };
 document.querySelectorAll('.views button').forEach(b => b.onclick = guard(async () => { setView(b.dataset.view); if (b.dataset.view === 'lib') await loadLibrary(); if (b.dataset.view === 'agents') await loadAgents(); }));
-$('saveKey').onclick = guard(async () => { S.health = await api('save_key', { key: $('key').value }); $('key').value = ''; renderHealth(); toast(t('keySaved')); });
+$('saveKey').onclick = guard(async () => { await api('save_key', { key: $('key').value }); S.health = await api('health', { ffmpeg: S.ffmpeg }); $('key').value = ''; renderHealth(); toast(t('keySaved')); });
 
 /* ------------------------------------------------ agents */
 async function copyText(text) {
@@ -567,8 +576,8 @@ document.querySelectorAll('[data-pick]').forEach(b => b.onclick = guard(async ()
   if (kind === 'output') $('csvHint').textContent = '';
 }));
 
-const [profiles, health, config] = await Promise.all([api('profiles'), api('health'), api('config')]);
-S.profiles = profiles; S.health = health;
+const [profiles, config] = await Promise.all([api('profiles'), api('config')]);
+S.profiles = profiles; S.health = await api('health', { ffmpeg: config.ffmpeg_dir });
 if (!profiles.find(p => p.id === S.profile)) S.profile = profiles[0]?.id;
 S.input = config.input_dir || ''; S.output = config.output_csv || ''; S.ffmpeg = config.ffmpeg_dir || '';
 translate();
