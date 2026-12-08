@@ -44,6 +44,32 @@ def make_client(key: str):
     return genai.Client(api_key=key, vertexai=False, http_options=options).aio
 
 
+async def test_key(key: str) -> dict:
+    """One tiny Decisions call. Returns {ok, reason} where reason is a UI error code."""
+    try:
+        async with make_client(key) as client:
+            await client.decisions.create(model=engine.DEFAULT_MODEL, input=[{"type": "text", "text": "ok"}],
+                                          questions={"t": {"type": "noul", "instructions": "Is the text 'ok'?",
+                                                           "criteria": {"true_description": "yes", "false_description": "no"}}})
+        return {"ok": True}
+    except Exception as exc:
+        status = engine.status_of(exc)
+        text = str(exc).lower()
+        if status in (400, 401) and ("api key" in text or "api_key" in text or "invalid" in text):
+            reason = "key_bad"
+        elif status == 403:
+            reason = "key_no_access"
+        elif status == 429:
+            reason = "key_quota"
+        elif status == 404:
+            reason = "key_no_model"
+        elif status is None:
+            reason = "key_network"
+        else:
+            reason = "key_other"
+        return {"ok": False, "reason": reason, "detail": f"{status or ''} {str(exc)[:200]}".strip()}
+
+
 def row_text(row: dict, limit: int = 700) -> str:
     """Compact description of one catalog row built from the text Sift already has."""
     parts = []

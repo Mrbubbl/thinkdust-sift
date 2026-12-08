@@ -5,6 +5,23 @@ const W = {
   openDrawer: ['筛选新素材', 'Sift new footage'], drawerTitle: ['筛选预设', 'Sifting presets'],
   drawerSub: ['选场景和文件夹，让 Gemini 先把素材看一遍，右边就能搜。', 'Pick a scenario and a folder; Gemini looks through the footage once, then search on the right.'],
   runPill: ['正在筛选 {done}/{total}', 'Sifting {done}/{total}'], backFind: ['← 返回找素材', '← Back to search'], openFirst: ['在左边选场景和文件夹，开始筛选', 'Pick a scenario and folder on the left to start'], viewAgents: ['接入 Agent', 'Agents'],
+  settings: ['设置', 'Settings'], keyWhat: ['Sift 用你自己的 Gemini API Key 来看素材、AI 找和回答提问。', 'Sift uses your own Gemini API key to look at clips, run AI search and answer questions.'],
+  testKey: ['测试并保存', 'Test and save'], removeKey: ['移除已保存的 Key', 'Remove saved key'], chooseFf: ['指定 FFmpeg 文件夹…', 'Choose FFmpeg folder…'],
+  keyStep1: ['打开 Google AI Studio 免费申请：', 'Get a free key at Google AI Studio:'], keyStep2: ['点 Create API key，复制生成的 Key', 'Click Create API key and copy it'],
+  keyStep3: ['粘贴到上面，点「测试并保存」', 'Paste it above and click Test and save'],
+  keyQuota: ['免费额度按天重置。筛选每条素材大约用 1–3 次请求，AI 找每 20 条素材 1 次请求，额度用完第二天恢复。', 'The free quota resets daily. Sifting uses about 1–3 requests per clip; AI search about 1 per 20 clips.'],
+  keyPrivacyText: ['Key 只保存在这台电脑上（{file}），只会发给 Google。', 'The key stays on this computer ({file}) and is only sent to Google.'],
+  stNone: ['未设置', 'Not set'], stSaved: ['已保存 ····{tail}', 'Saved ····{tail}'], stSavedPlain: ['已保存', 'Saved'], stOk: ['可用', 'Ready'], stMissing: ['未找到', 'Not found'],
+  testing: ['正在测试…', 'Testing…'], keyOk: ['可以用，已保存。', 'Works and saved.'], keyRemoved: ['已移除', 'Removed'],
+  key_bad: ['这个 Key 不对，请重新复制完整的 Key。', 'That key is not valid. Copy the full key again.'],
+  key_no_access: ['这个 Key 没有权限使用 Gemini Decisions，换一个 AI Studio 里新建的 Key 试试。', 'This key cannot use Gemini Decisions. Try a new key from AI Studio.'],
+  key_quota: ['Key 是对的，但今天的额度已经用完，明天会恢复。', 'The key works, but today’s quota is used up. It resets tomorrow.'],
+  key_no_model: ['Key 是对的，但找不到 Decisions 模型，请更新 Sift。', 'The key works, but the Decisions model was not found. Update Sift.'],
+  key_network: ['连不上 Google，请检查网络或代理。', 'Cannot reach Google. Check your network or proxy.'], key_other: ['测试失败：', 'Test failed: '],
+  keyLineOk: ['Gemini Key：已保存 ✓', 'Gemini key: saved ✓'], keyLineNone: ['还没有 Gemini Key', 'No Gemini key yet'], change: ['更改', 'Change'], setUp: ['去设置', 'Set up'],
+  needKeyRun: ['开始筛选需要 Gemini API Key，先在这里设置好。', 'Sifting needs a Gemini API key. Set it up here first.'],
+  needKeySearch: ['AI 找和提问需要 Gemini API Key，先在这里设置好。', 'AI search and questions need a Gemini API key. Set it up here first.'],
+  cardTitle: ['先设置 Gemini API Key', 'Set up your Gemini API key first'], cardText: ['免费申请，复制粘贴，测试一下就好，大约 1 分钟。', 'Free to get: copy, paste, test. About a minute.'],
   saveKey: ['记住', 'Remember'], keySaved: ['已记住，下次不用再填；Agent 调用时也会用这个 Key', 'Saved; the app and your agents will use it from now on'], key_empty: ['先填入 API Key', 'Enter the API key first'],
   key_invalid_format: ['API Key 含有中文、全角字符或空格，请从 Google AI Studio 重新复制实际密钥。', 'The API key contains unsupported characters. Copy the actual key from Google AI Studio.'],
   agentsTitle: ['把 Sift 接进你的 Agent', 'Use Sift from your agent'],
@@ -144,6 +161,25 @@ function setView(v) {
   $('tab-lib').setAttribute('aria-selected', v === 'lib' || v === 'review'); $('tab-agents').setAttribute('aria-selected', v === 'agents');
   if (v === 'lib') requestAnimationFrame(resizeField);
 }
+function renderKeyUI() {
+  const h = S.health || {}, has = !!h.key;
+  const line = $('keyLine'); line.className = 'keyline' + (has ? '' : ' bad');
+  line.replaceChildren(el('span', { text: has ? t('keyLineOk') : t('keyLineNone') }), el('button', { type: 'button', text: has ? t('change') : t('setUp'), onclick: () => openSettings() }));
+  const card = $('keyCard'); card.hidden = has;
+  if (!has) card.replaceChildren(el('div', { class: 'grow' }, el('h4', { text: t('cardTitle') }), el('p', { text: t('cardText') })),
+    el('button', { class: 'btn primary', type: 'button', text: t('setUp'), onclick: () => openSettings() }));
+  const ks = $('keyState'); ks.className = 'set-state ' + (has ? 'ok' : 'bad');
+  ks.textContent = has ? (h.key_tail ? fill('stSaved', { tail: h.key_tail }) : t('stSavedPlain')) : t('stNone');
+  $('removeKey').hidden = !has;
+  $('keyPrivacy').textContent = fill('keyPrivacyText', { file: h.key_file || '~/.thinkdust-sift/.env' });
+  const fs = $('ffState'); fs.className = 'set-state ' + (h.ffmpeg ? 'ok' : 'bad'); fs.textContent = h.ffmpeg ? t('stOk') : t('stMissing');
+  $('ffPath').textContent = h.ffmpeg ? (h.ffmpeg_path || '') : t('ffMissing').replace(/<[^>]+>/g, '');
+}
+function openSettings(why) {
+  $('setWhy').hidden = !why; $('setWhy').textContent = why || ''; $('keyResult').hidden = true; renderKeyUI();
+  if (!$('settings').open) $('settings').showModal();
+  if (!S.health.key) $('keyInput').focus();
+}
 function setMode(m) {
   const run = m === 'run'; if ($('page').classList.contains('mode-run') === run) return;
   $('page').classList.toggle('mode-run', run); requestAnimationFrame(resizeField);
@@ -152,8 +188,8 @@ function setMode(m) {
 function openDrawer() { setView('lib'); $('side').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 function closeDrawer() { }
 function renderHealth() {
-  const h = S.health;
-  $('chkKey').className = 'check ' + (h.key || $('key').value.trim() ? 'ok' : 'bad');
+  const h = S.health; renderKeyUI();
+  $('chkKey').className = 'check ' + (h.key ? 'ok' : 'bad');
   $('chkFfmpeg').className = 'check ' + (h.ffmpeg ? 'ok' : 'bad');
   $('whisper').disabled = !h.whisper; if (!h.whisper) $('whisper').checked = false;
   $('whisperHint').textContent = h.whisper ? t('whisperOn') : t('whisperOff');
@@ -230,7 +266,7 @@ async function suggestCsv() {
 /* ------------------------------------------------ run + progress */
 async function start() {
   if (S.state.running) { await api('stop', {}); S.stopPending = true; paint(); return; }
-  if (!(S.health.key || $('key').value.trim())) return dialog(t('keyMissingTitle'), t('keyMissing'));
+  if (!S.health.key) return openSettings(t('needKeyRun'));
   S.health = await api('health', { ffmpeg: S.ffmpeg });
   renderHealth();
   if (!S.health.ffmpeg) return dialog(t('ffMissingTitle'), t('ffMissing'));
@@ -563,7 +599,20 @@ addEventListener('keydown', e => {
 /* ------------------------------------------------ wiring */
 $('lang').onclick = () => { lang = lang === 'zh' ? 'en' : 'zh'; localStorage.setItem('sift-lang', lang); translate(); };
 document.querySelectorAll('.views button').forEach(b => b.onclick = guard(async () => { setView(b.dataset.view); if (b.dataset.view === 'lib') await loadLibrary(); if (b.dataset.view === 'agents') await loadAgents(); }));
-$('saveKey').onclick = guard(async () => { await api('save_key', { key: $('key').value }); S.health = await api('health', { ffmpeg: S.ffmpeg }); $('key').value = ''; renderHealth(); toast(t('keySaved')); });
+$('openSettings').onclick = () => openSettings();
+$('setClose').onclick = () => $('settings').close();
+$('testKey').onclick = guard(async () => {
+  const box = $('keyResult'); box.hidden = false; box.className = 'set-result'; box.textContent = t('testing'); $('testKey').disabled = true;
+  try {
+    const r = await api('test_key', { key: $('keyInput').value.trim(), ffmpeg: S.ffmpeg });
+    S.health = r.health; renderHealth();
+    if (r.ok) { box.textContent = t('keyOk'); $('keyInput').value = ''; setTimeout(() => { if ($('setWhy').hidden === false) $('settings').close(); }, 900); }
+    else { box.className = 'set-result bad'; box.textContent = r.reason === 'key_other' ? t('key_other') + (r.detail || '') : t(r.reason); }
+  } catch (e) { box.className = 'set-result bad'; box.textContent = e.message; if (e.message === t('no_key')) box.textContent = t('key_empty'); }
+  finally { $('testKey').disabled = false; }
+});
+$('keyInput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); $('testKey').click(); } });
+$('removeKey').onclick = guard(async () => { S.health = await api('remove_key', { ffmpeg: S.ffmpeg }); renderHealth(); toast(t('keyRemoved')); });
 
 /* ------------------------------------------------ agents */
 async function copyText(text) {
@@ -591,8 +640,8 @@ function renderAgents() {
 $('start').onclick = guard(start);
 $('trial').onchange = paint;
 $('key').oninput = renderHealth;
-$('chkKey').onclick = () => S.health.key || $('key').value.trim() ? null : dialog(t('keyMissingTitle'), t('keyMissing'));
-$('chkFfmpeg').onclick = () => S.health.ffmpeg ? null : dialog(t('ffMissingTitle'), t('ffMissing'));
+$('chkKey').onclick = () => openSettings();
+$('chkFfmpeg').onclick = () => openSettings();
 $('dlgClose').onclick = () => $('dialog').close();
 $('gotoLib').onclick = guard(async () => { setMode('find'); setView('lib'); S.filter = 'all'; await loadLibrary(); });
 $('gotoReview').onclick = guard(openReview);
@@ -623,6 +672,7 @@ function renderSmartBar() {
 }
 async function runSmart(q) {
   setMode('find');
+  if (!S.health.key) { openSettings(t('needKeySearch')); return; }
   q = (q ?? $('query').value).trim(); if (!q || !S.lib) return;
   $('query').value = q; S.searching = q; S.only = null; S.filter = 'all'; renderSmartBar();
   try {
@@ -680,6 +730,7 @@ $('howto').addEventListener('toggle', () => { try { localStorage.setItem('sift.h
 $('backFind').onclick = () => setMode('find');
 $('query').addEventListener('focus', () => setMode('find'));
 $('askShown').onclick = guard(async () => {
+  if (!S.health.key) { openSettings(t('needKeySearch')); return; }
   const ids = S.lib?.rows.map(x => x.id) || []; if (!ids.length) return;
   let question = $('query').value.trim();
   if (!question || (S.only && question === S.searchedFor)) question = (prompt(t('askPrompt'), question) || '').trim();

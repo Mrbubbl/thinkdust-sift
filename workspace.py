@@ -290,13 +290,15 @@ def health(data=None):
     data = data or {}
     engine.load_env()
     tools, missing = engine.find_tools(data.get("ffmpeg") or None)
-    key = bool((data.get("key") or os.environ.get("GEMINI_API_KEY", "")).strip())
+    raw = (data.get("key") or os.environ.get("GEMINI_API_KEY", "")).strip()
+    key = bool(raw)
     try:
         import google.genai  # noqa: F401
         sdk = True
     except ImportError:
         sdk = False
-    return {"key": key, "ffmpeg": not missing, "missing": missing, "sdk": sdk,
+    return {"key": key, "key_tail": raw[-4:] if len(raw) > 8 else "", "key_file": str(engine.USER_HOME / ".env"),
+            "ffmpeg": not missing, "ffmpeg_path": str(tools.get("ffmpeg", "")), "missing": missing, "sdk": sdk,
             "whisper": engine.whisper_available(), "python": sys.version.split()[0],
             "version": engine.__version__, "user_profiles": str(engine.USER_PROFILES)}
 
@@ -515,6 +517,20 @@ def main(argv=None):
                         raise ValueError("key_empty")
                     engine.save_api_key(data["key"])
                     result = health()
+                elif action == "test_key":
+                    given = str(data.get("key") or "").strip()
+                    key = asker.api_key(given or None)
+                    result.update(asyncio.run(asker.test_key(key)))
+                    if result.get("ok") and given:
+                        engine.save_api_key(given)
+                    result["health"] = health({"ffmpeg": data.get("ffmpeg")})
+                elif action == "remove_key":
+                    target = engine.USER_HOME / ".env"
+                    if target.is_file():
+                        lines = [l for l in target.read_text(encoding="utf-8-sig").splitlines() if not l.startswith("GEMINI_API_KEY=")]
+                        target.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+                    os.environ.pop("GEMINI_API_KEY", None)
+                    result = health({"ffmpeg": data.get("ffmpeg")})
                 elif action == "agents":
                     import agents
                     result = {"agents": agents.status(self_command())}

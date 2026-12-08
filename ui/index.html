@@ -21,6 +21,7 @@
   <div class="checks">
     <button class="check" id="chkKey" type="button"><i></i><span>Gemini</span></button>
     <button class="check" id="chkFfmpeg" type="button"><i></i><span>FFmpeg</span></button>
+    <button class="lang settings-btn" id="openSettings" type="button" data-t="settings"></button>
     <button class="lang" id="lang" type="button"></button>
   </div>
 </header>
@@ -55,8 +56,7 @@
         <label class="switch"><span><span data-t="whisper"></span><small id="whisperHint"></small></span><input type="checkbox" id="whisper"></label>
         <details class="more">
           <summary data-t="advanced"></summary>
-          <label class="field-label" data-t="key"></label>
-          <div class="keyrow"><input class="text" id="key" type="password" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="saveKey" data-t="saveKey"></button></div>
+          <input id="key" type="hidden" value="">
           <div class="grid2">
             <div><label class="field-label" data-t="parallel"></label><input class="text" id="concurrency" type="number" min="1" max="32" value="2"></div>
             <div><label class="field-label" data-t="labels"></label><select class="text" id="labels"><option value="zh">中文</option><option value="en">English</option></select></div>
@@ -66,6 +66,7 @@
           <label class="field-label" data-t="model"></label>
           <input class="text" id="model" value="gemini-decision-1" spellcheck="false">
         </details>
+        <div class="keyline" id="keyLine"></div>
         <div style="margin-top:18px"><button class="btn primary big" id="start" type="button"></button></div>
         <p class="hint" data-t="cloud"></p>
       </section>
@@ -110,6 +111,7 @@
       <button class="btn" type="button" data-pick="catalog" data-t="openCsv"></button>
       <button class="btn primary" type="button" id="startReview"></button>
     </div>
+    <div class="keycard" id="keyCard" hidden></div>
     <div class="finder">
       <label class="search big"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span class="sr" data-t="search"></span><input id="query" type="search" autocomplete="off" enterkeyhint="search"></label>
       <button class="btn primary" type="button" id="aiSearch" data-t="aiSearch"></button>
@@ -171,6 +173,29 @@
 
 <footer><span>Sift · <a href="https://thinkdustai.com" target="_blank" rel="noopener">ThinkDust AI</a></span><span id="version"></span><span data-t="poweredBy"></span></footer>
 
+<dialog id="settings" class="settings" aria-labelledby="setTitle">
+  <div class="set-head"><h3 id="setTitle" data-t="settings"></h3><button class="btn ghost" type="button" id="setClose" aria-label="close">×</button></div>
+  <p class="set-why" id="setWhy" hidden></p>
+  <section class="set-block">
+    <h4>Gemini API Key <span class="set-state" id="keyState"></span></h4>
+    <p class="hint" data-t="keyWhat"></p>
+    <div class="keyrow"><input class="text" id="keyInput" type="password" autocomplete="off" spellcheck="false"><button class="btn primary" type="button" id="testKey" data-t="testKey"></button></div>
+    <p class="set-result" id="keyResult" hidden></p>
+    <ol class="set-steps">
+      <li><span data-t="keyStep1"></span> <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a></li>
+      <li data-t="keyStep2"></li>
+      <li data-t="keyStep3"></li>
+    </ol>
+    <p class="hint" data-t="keyQuota"></p>
+    <p class="hint" id="keyPrivacy"></p>
+    <div><button class="btn ghost" type="button" id="removeKey" data-t="removeKey"></button></div>
+  </section>
+  <section class="set-block">
+    <h4>FFmpeg <span class="set-state" id="ffState"></span></h4>
+    <p class="hint" id="ffPath"></p>
+    <div><button class="btn" type="button" data-pick="ffmpeg" data-t="chooseFf"></button></div>
+  </section>
+</dialog>
 <dialog id="dialog"><h3 id="dlgTitle"></h3><div id="dlgBody"></div><div class="actions"><button class="btn primary" id="dlgClose" type="button" data-t="close"></button></div></dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="app.js"></script>
