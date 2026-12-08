@@ -1,9 +1,13 @@
 name: Build Sift for macOS
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing GitHub Release tag (optional)
+        required: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   package:
@@ -35,4 +39,10 @@ jobs:
           name: Sift-macOS-${{ matrix.platform }}
           path: Sift-macOS-${{ matrix.platform }}.zip
           if-no-files-found: error
+      - name: Attach package to Release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: gh release upload "$RELEASE_TAG" "Sift-macOS-${{ matrix.platform }}.zip" --repo "$GITHUB_REPOSITORY"
 
