@@ -413,3 +413,9 @@ footer a { color: inherit; }
 .keycard .grow { flex: 1 1 320px; }
 .keycard h4 { margin: 0 0 4px; font-size: 16px; font-weight: 500; }
 .keycard p { margin: 0; color: var(--graphite); font-size: 14px; }
+
+/* keep the presets column from spilling under the progress panel (long paths, larger fonts) */
+.run > *, .steps, .step { min-width: 0; }
+.templates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tpl b, .tpl .meta { overflow-wrap: anywhere; }
+.page.mode-run .side .run { grid-template-columns: minmax(360px, 480px) minmax(0, 1fr); }
