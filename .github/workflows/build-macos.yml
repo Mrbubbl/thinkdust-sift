@@ -27,6 +27,16 @@ jobs:
           python-version: '3.12'
       - name: Install build dependencies
         run: python -m pip install -r requirements.txt 'pyinstaller>=6,<7' Pillow
+      - name: Download native FFmpeg
+        run: |
+          arch=$([ "$(uname -m)" = "arm64" ] && echo arm64 || echo amd64)
+          mkdir -p build/ffmpeg
+          for tool in ffmpeg ffprobe; do
+            curl -fsSL -o "$tool.zip" "https://ffmpeg.martin-riedl.de/redirect/latest/macos/$arch/release/$tool.zip"
+            unzip -o "$tool.zip" -d build/ffmpeg
+          done
+          chmod +x build/ffmpeg/*
+          build/ffmpeg/ffmpeg -version | head -1
       - name: Build and smoke-test
         run: |
           python -m PyInstaller --noconfirm --clean sift.spec

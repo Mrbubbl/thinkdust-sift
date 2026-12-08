@@ -327,8 +327,31 @@ def open_path(path: Path, reveal=False):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def _pick_mac(kind):
+    """Native macOS dialog via AppleScript; needs no Tk."""
+    import subprocess
+    if kind in ("input", "ffmpeg", "dest"):
+        script = 'POSIX path of (choose folder)'
+    elif kind in ("output", "export"):
+        script = 'POSIX path of (choose file name default name "catalog.csv")'
+    else:
+        script = 'POSIX path of (choose file of type {"csv", "public.comma-separated-values-text"})'
+    proc = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    value = proc.stdout.strip() if proc.returncode == 0 else ""
+    if value and kind in ("output", "export") and not value.lower().endswith(".csv"):
+        value += ".csv"
+    if value.endswith("/") and len(value) > 1:
+        value = value.rstrip("/")
+    return value
+
+
 def pick(kind):
-    import tkinter as tk
+    if sys.platform == "darwin":
+        return _pick_mac(kind)
+    try:
+        import tkinter as tk
+    except ImportError:
+        return ""
     from tkinter import filedialog
     root = tk.Tk()
     root.withdraw()
