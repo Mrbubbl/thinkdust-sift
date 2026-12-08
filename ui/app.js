@@ -1,7 +1,10 @@
 const $ = id => document.getElementById(id);
 const W = {
   tagline: ['筛片', 'footage triage'],
-  viewRun: ['筛选', 'Sift'], viewLib: ['素材库', 'Library'], viewAgents: ['接入 Agent', 'Agents'],
+  viewRun: ['筛选', 'Sift'], viewLib: ['素材库', 'Library'], viewFind: ['找素材', 'Find clips'],
+  openDrawer: ['筛选新素材', 'Sift new footage'], drawerTitle: ['筛选预设', 'Sifting presets'],
+  drawerSub: ['选场景和文件夹，让 Gemini 先把素材看一遍。看完就能在搜索框里找。', 'Pick a scenario and a folder; Gemini looks through the footage once, then you search it.'],
+  runPill: ['正在筛选 {done}/{total} · 查看', 'Sifting {done}/{total} · view'], openFirst: ['先筛选一个文件夹', 'Sift a folder first'], viewAgents: ['接入 Agent', 'Agents'],
   saveKey: ['记住', 'Remember'], keySaved: ['已记住，下次不用再填；Agent 调用时也会用这个 Key', 'Saved; the app and your agents will use it from now on'], key_empty: ['先填入 API Key', 'Enter the API key first'],
   key_invalid_format: ['API Key 含有中文、全角字符或空格，请从 Google AI Studio 重新复制实际密钥。', 'The API key contains unsupported characters. Copy the actual key from Google AI Studio.'],
   agentsTitle: ['把 Sift 接进你的 Agent', 'Use Sift from your agent'],
@@ -134,10 +137,17 @@ function translate() {
   renderTemplates(); renderPaths(); renderHealth(); paint(); renderLibrary(); renderAgents(); if (S.review) renderReview();
 }
 function setView(v) {
+  if (v === 'run') { v = 'lib'; openDrawer(); } else if (v !== 'lib') closeDrawer();
   S.view = v;
-  $('view-run').hidden = v !== 'run'; $('view-lib').hidden = v !== 'lib'; $('view-review').hidden = v !== 'review'; $('view-agents').hidden = v !== 'agents';
-  $('tab-run').setAttribute('aria-selected', v === 'run'); $('tab-lib').setAttribute('aria-selected', v === 'lib' || v === 'review'); $('tab-agents').setAttribute('aria-selected', v === 'agents');
-  if (v === 'run') requestAnimationFrame(resizeField);
+  $('view-lib').hidden = v !== 'lib'; $('view-review').hidden = v !== 'review'; $('view-agents').hidden = v !== 'agents';
+  $('tab-lib').setAttribute('aria-selected', v === 'lib' || v === 'review'); $('tab-agents').setAttribute('aria-selected', v === 'agents');
+}
+function openDrawer() {
+  $('drawer').classList.add('open'); $('drawer').setAttribute('aria-hidden', 'false'); $('drawerBack').hidden = false;
+  requestAnimationFrame(resizeField);
+}
+function closeDrawer() {
+  $('drawer').classList.remove('open'); $('drawer').setAttribute('aria-hidden', 'true'); $('drawerBack').hidden = true;
 }
 function renderHealth() {
   const h = S.health;
@@ -245,6 +255,7 @@ function paint() {
   }
   if (S.stopPending && running) line = t('stopping');
   $('statusLine').textContent = line;
+  const pill = $('runPill'); pill.hidden = !running; if (running) pill.textContent = fill('runPill', { done: processed, total: total || '…' });
   const btn = $('start');
   btn.textContent = running ? (S.stopPending ? t('stopping') : t('stop')) : ($('trial').checked ? t('startTrial') : t('start'));
   btn.classList.toggle('primary', !running); btn.disabled = S.stopPending && running;
@@ -361,6 +372,7 @@ addEventListener('resize', resizeField);
 async function loadLibrary() {
   if (!S.output) return;
   S.lib = await api('library', { output: S.output, query: S.only ? '' : S.query, filter: S.filter, only: S.only ? S.only.map(m => m[0]) : null });
+  try { localStorage.setItem('sift.lastCsv', S.lib.csv); } catch { }
   renderSmartBar();
   if (S.active && !S.lib.rows.find(r => r.id === S.active)) S.active = null;
   renderLibrary();
@@ -385,9 +397,9 @@ function renderLibrary() {
   $('startReview').textContent = review ? `${t('startReview')} (${review})` : t('noReview');
   $('startReview').disabled = !review;
   if (!lib) {
-    $('libTitle').textContent = t('viewLib'); $('libSub').textContent = '';
+    $('libTitle').textContent = t('viewFind'); $('libSub').textContent = '';
     $('filters').replaceChildren(); $('libToolbar').hidden = true; $('detail').hidden = true; $('lib').classList.remove('open');
-    $('cards').replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/-1' }, el('h3', { text: t('libEmptyTitle') }), el('p', { text: t('libEmpty') })));
+    $('cards').replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/-1' }, el('h3', { text: t('libEmptyTitle') }), el('p', { text: t('libEmpty') }), el('button', { class: 'btn primary', type: 'button', text: t('openFirst'), onclick: openDrawer })));
     return;
   }
   $('libTitle').textContent = lib.profile ? tx(lib.profile.name) : t('untitled');
@@ -580,7 +592,7 @@ $('key').oninput = renderHealth;
 $('chkKey').onclick = () => S.health.key || $('key').value.trim() ? null : dialog(t('keyMissingTitle'), t('keyMissing'));
 $('chkFfmpeg').onclick = () => S.health.ffmpeg ? null : dialog(t('ffMissingTitle'), t('ffMissing'));
 $('dlgClose').onclick = () => $('dialog').close();
-$('gotoLib').onclick = guard(async () => { setView('lib'); S.filter = 'all'; await loadLibrary(); });
+$('gotoLib').onclick = guard(async () => { closeDrawer(); setView('lib'); S.filter = 'all'; await loadLibrary(); });
 $('gotoReview').onclick = guard(openReview);
 $('startReview').onclick = guard(openReview);
 $('rvConfirm').onclick = () => reviewNext(true);
@@ -590,7 +602,7 @@ $('openSheet').onclick = guard(() => api('open', { output: S.lib.csv }));
 for (const [id, format] of [['toResolve', 'resolve'], ['toPremiere', 'premiere']])
   $(id).onclick = guard(async () => { await api('nle', { output: S.lib.csv, format, ids: S.lib.rows.map(x => x.id) }); toast(t('nleDone')); });
 let searchTimer; $('query').oninput = () => { if (S.only && !S.ask?.status?.startsWith('run')) { S.only = null; S.onlyLabel = ''; } clearTimeout(searchTimer); searchTimer = setTimeout(guard(async () => { S.query = $('query').value; await loadLibrary(); }), 220); };
-const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace('{' + k + '}', v), t(key));
+function fill(key, vars) { return Object.entries(vars).reduce((s, [k, v]) => s.replace('{' + k + '}', v), t(key)); }
 function renderSmartBar() {
   const bar = $('smartBar'), a = S.ask || {};
   $('query').placeholder = t('searchPh'); renderExamples();
@@ -622,6 +634,9 @@ function renderExamples() {
   $('examples').replaceChildren(el('span', { text: t('examplesLabel') }), ...t('examples').split('|').map(x =>
     el('button', { type: 'button', text: x, onclick: guard(() => runSmart(x)) })));
 }
+$('openDrawer').onclick = openDrawer; $('runPill').onclick = openDrawer;
+$('drawerClose').onclick = closeDrawer; $('drawerBack').onclick = closeDrawer;
+addEventListener('keydown', e => { if (e.key === 'Escape' && $('drawer').classList.contains('open')) closeDrawer(); });
 $('askShown').onclick = guard(async () => {
   const ids = S.lib?.rows.map(x => x.id) || []; if (!ids.length) return;
   let question = $('query').value.trim();
@@ -673,6 +688,7 @@ translate();
 if (S.input) await suggestCsv();
 await poll();
 setInterval(poll, 1000);
-if (S.output && S.state.status !== 'running') {
-  try { setView('lib'); await loadLibrary(); $('query').focus(); } catch { setView('run'); }
-}
+setView('lib');
+if (!S.output) { try { S.output = localStorage.getItem('sift.lastCsv') || ''; } catch { } }
+try { if (S.output) { await loadLibrary(); $('query').focus(); } else { renderLibrary(); openDrawer(); } }
+catch { S.lib = null; renderLibrary(); openDrawer(); }

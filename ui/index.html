@@ -14,8 +14,8 @@
   </a>
   <div class="product"><b>Sift</b><span data-t="tagline"></span></div>
   <nav class="views" role="tablist">
-    <button role="tab" id="tab-run" aria-selected="true" data-view="run"><span data-t="viewRun"></span></button>
-    <button role="tab" id="tab-lib" aria-selected="false" data-view="lib"><span data-t="viewLib"></span><span class="count" id="libCount"></span></button>
+    <button role="tab" id="tab-run" aria-selected="false" data-view="run" hidden><span data-t="viewRun"></span></button>
+    <button role="tab" id="tab-lib" aria-selected="true" data-view="lib"><span data-t="viewFind"></span><span class="count" id="libCount"></span></button>
     <button role="tab" id="tab-agents" aria-selected="false" data-view="agents"><span data-t="viewAgents"></span></button>
   </nav>
   <div class="checks">
@@ -26,6 +26,12 @@
 </header>
 
 <main>
+  <div class="drawer-backdrop" id="drawerBack" hidden></div>
+  <aside class="drawer" id="drawer" aria-hidden="true" aria-labelledby="drawerTitle">
+    <div class="drawer-head">
+      <div class="grow"><h2 id="drawerTitle" data-t="drawerTitle"></h2><p data-t="drawerSub"></p></div>
+      <button class="btn ghost" type="button" id="drawerClose" aria-label="close">×</button>
+    </div>
   <!-- RUN -->
   <section id="view-run" class="run">
     <div class="steps">
@@ -94,6 +100,8 @@
     </section>
   </section>
 
+  </aside>
+
   <!-- LIBRARY -->
   <section id="view-lib" hidden>
     <div class="lib-head">
@@ -101,6 +109,8 @@
         <h1 class="lib-title" id="libTitle"></h1>
         <div class="lib-sub" id="libSub"></div>
       </div>
+      <button class="runpill" type="button" id="runPill" hidden></button>
+      <button class="btn" type="button" id="openDrawer" data-t="openDrawer"></button>
       <button class="btn" type="button" data-pick="catalog" data-t="openCsv"></button>
       <button class="btn primary" type="button" id="startReview"></button>
     </div>
