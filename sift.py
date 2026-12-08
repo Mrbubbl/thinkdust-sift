@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path, PureWindowsPath
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 if getattr(sys, "frozen", False):  # packaged app: resources unpacked by PyInstaller, settings next to the exe
     HERE = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
     APP_DIR = Path(sys.executable).resolve().parent
