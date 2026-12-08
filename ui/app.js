@@ -48,7 +48,10 @@ const W = {
   reveal: ['在文件夹中显示', 'Show in folder'], removeOne: ['从记录中移除', 'Remove from list'], removeShown: ['移除显示的这些记录', 'Remove these from list'],
   removeAsk: ['从表格里移除这 {n} 条记录？视频文件不会被删除，下次扫描同一个文件夹时会重新分析。', 'Remove {n} entries from the table? Video files are not deleted; they will be analysed again next time you scan the folder.'],
   removed: ['已移除', 'Removed'],
-  smartToggle: ['用一句话找', 'Search by sentence'], smartPh: ['描述你要找的画面，按回车', 'Describe the shot, press Enter'],
+  aiSearch: ['AI 找', 'AI search'], askThese: ['问这些素材', 'Ask these clips'],
+  searchPh: ['搜素材：输入关键词，或者直接描述你要的画面，按回车让 AI 找', 'Search: type keywords, or describe the shot and press Enter for AI search'],
+  tryAI: ['关键词没搜到。按回车，让 AI 理解这句话来找。', 'No keyword match. Press Enter to let AI search by meaning.'],
+  examplesLabel: ['试试：', 'Try:'], examples: ['有人在笑的镜头|适合做开头的空镜|有说话的近景|有没有拍到车牌', 'People laughing|Establishing shot for an opening|Close-up with someone talking|Is a licence plate visible'],
   smartFound: ['按「{q}」找到 {n} 条，最相关的在前', '{n} matches for "{q}", best first'], clearSmart: ['清除', 'Clear'],
   smartWorking: ['正在找「{q}」…', 'Searching for "{q}"…'], askBtn: ['对这些素材提问…', 'Ask about these clips…'],
   askPrompt: ['想问这些素材什么？例如：画面里有没有出现手机屏幕', 'What do you want to ask? e.g. Is a phone screen visible?'],
@@ -357,7 +360,7 @@ addEventListener('resize', resizeField);
 /* ------------------------------------------------ library */
 async function loadLibrary() {
   if (!S.output) return;
-  S.lib = await api('library', { output: S.output, query: S.smart ? '' : S.query, filter: S.filter, only: S.only ? S.only.map(m => m[0]) : null });
+  S.lib = await api('library', { output: S.output, query: S.only ? '' : S.query, filter: S.filter, only: S.only ? S.only.map(m => m[0]) : null });
   renderSmartBar();
   if (S.active && !S.lib.rows.find(r => r.id === S.active)) S.active = null;
   renderLibrary();
@@ -396,7 +399,7 @@ function renderLibrary() {
   $('libToolbar').hidden = !lib.rows.length;
   $('shownCount').textContent = `${t('shown')} ${lib.shown} ${t('of')} ${lib.total} ${t('clips')}`;
   if (!lib.rows.length) {
-    $('cards').replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/-1' }, el('h3', { text: t('noMatch') }), el('p', { text: t('noMatchHint') })));
+    $('cards').replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/-1' }, el('h3', { text: t('noMatch') }), el('p', { text: S.query && !S.only ? t('tryAI') : t('noMatchHint') })));
   } else {
     $('cards').replaceChildren(...lib.rows.map(r => {
       const choice = r.answers.filter(a => questionOf(a.id)?.type === 'choice').slice(0, 2).map(a => answerText(questionOf(a.id), a)).join(' / ');
@@ -586,12 +589,11 @@ $('rvExit').onclick = guard(async () => { S.review = null; setView('lib'); S.fil
 $('openSheet').onclick = guard(() => api('open', { output: S.lib.csv }));
 for (const [id, format] of [['toResolve', 'resolve'], ['toPremiere', 'premiere']])
   $(id).onclick = guard(async () => { await api('nle', { output: S.lib.csv, format, ids: S.lib.rows.map(x => x.id) }); toast(t('nleDone')); });
-let searchTimer; $('query').oninput = () => { if (S.smart) return; clearTimeout(searchTimer); searchTimer = setTimeout(guard(async () => { S.query = $('query').value; await loadLibrary(); }), 220); };
+let searchTimer; $('query').oninput = () => { if (S.only && !S.ask?.status?.startsWith('run')) { S.only = null; S.onlyLabel = ''; } clearTimeout(searchTimer); searchTimer = setTimeout(guard(async () => { S.query = $('query').value; await loadLibrary(); }), 220); };
 const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace('{' + k + '}', v), t(key));
 function renderSmartBar() {
   const bar = $('smartBar'), a = S.ask || {};
-  $('smartToggle').setAttribute('aria-pressed', String(!!S.smart));
-  $('query').placeholder = S.smart ? t('smartPh') : '';
+  $('query').placeholder = t('searchPh'); renderExamples();
   const parts = [];
   if (a.status === 'running') {
     parts.push(el('span', { class: 'grow', text: fill('askRunning', { q: a.question, done: a.done || 0, total: a.total || 0 }) }),
@@ -605,20 +607,26 @@ function renderSmartBar() {
   }
   bar.hidden = !parts.length; bar.replaceChildren(...parts);
 }
-$('smartToggle').onclick = guard(async () => { S.smart = !S.smart; if (!S.smart && S.only && !S.ask?.matches) { S.only = null; } renderSmartBar(); $('query').focus(); if (!S.smart) await loadLibrary(); });
-$('query').addEventListener('keydown', guard(async e => {
-  if (!S.smart || e.key !== 'Enter' || !S.lib) return;
-  const q = $('query').value.trim(); if (!q) return;
-  e.preventDefault(); S.searching = q; S.only = null; S.filter = 'all'; renderSmartBar();
+async function runSmart(q) {
+  q = (q ?? $('query').value).trim(); if (!q || !S.lib) return;
+  $('query').value = q; S.searching = q; S.only = null; S.filter = 'all'; renderSmartBar();
   try {
     const res = await api('smart_search', { output: S.lib.csv, query: q, key: $('key').value.trim() });
-    S.only = res.matches; S.onlyLabel = fill('smartFound', { q, n: res.matches.length });
+    S.only = res.matches; S.searchedFor = q; S.onlyLabel = fill('smartFound', { q, n: res.matches.length });
   } finally { S.searching = null; }
   await loadLibrary();
-}));
+}
+$('query').addEventListener('keydown', guard(async e => { if (e.key === 'Enter') { e.preventDefault(); await runSmart(); } }));
+$('aiSearch').onclick = guard(() => runSmart());
+function renderExamples() {
+  $('examples').replaceChildren(el('span', { text: t('examplesLabel') }), ...t('examples').split('|').map(x =>
+    el('button', { type: 'button', text: x, onclick: guard(() => runSmart(x)) })));
+}
 $('askShown').onclick = guard(async () => {
-  const ids = S.lib.rows.map(x => x.id); if (!ids.length) return;
-  const question = (prompt(t('askPrompt')) || '').trim(); if (!question) return;
+  const ids = S.lib?.rows.map(x => x.id) || []; if (!ids.length) return;
+  let question = $('query').value.trim();
+  if (!question || (S.only && question === S.searchedFor)) question = (prompt(t('askPrompt'), question) || '').trim();
+  if (!question) return;
   if (!confirm(fill('askConfirm', { n: ids.length }))) return;
   S.ask = await api('ask_start', { output: S.lib.csv, ids, question, ffmpeg: S.ffmpeg, key: $('key').value.trim() });
   renderSmartBar(); pollAsk();
@@ -665,3 +673,6 @@ translate();
 if (S.input) await suggestCsv();
 await poll();
 setInterval(poll, 1000);
+if (S.output && S.state.status !== 'running') {
+  try { setView('lib'); await loadLibrary(); $('query').focus(); } catch { setView('run'); }
+}
