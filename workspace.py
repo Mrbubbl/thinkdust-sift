@@ -534,6 +534,17 @@ def main(argv=None):
                     id_to_path = {k: str(v) for k, v in ws.allowed_media.items()}
                     edits = {id_to_path[i]: v for i, v in data["edits"].items() if i in id_to_path}
                     result["changed"] = engine.apply_review(path, profile, edits, lang)
+                elif action == "remove":
+                    path = csv_path(data["output"])
+                    if ws.running and Path(ws.job.get("output") or "").resolve() == path:
+                        raise ValueError("busy_csv")
+                    with ws.lock:
+                        drop = {str(ws.allowed_media[i]) for i in data["ids"] if i in ws.allowed_media}
+                    columns, rows = engine.read_catalog(path)
+                    kept = [r for r in rows if str(Path(r["file_path"])) not in drop]
+                    if len(kept) != len(rows):
+                        engine.write_catalog(path, columns, kept)
+                    result["removed"] = len(rows) - len(kept)
                 elif action == "copy":
                     dest = Path(data["dest"]).expanduser()
                     if not dest.is_dir():

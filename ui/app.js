@@ -45,7 +45,9 @@ const W = {
   shown: ['显示', 'Showing'], of: ['/', 'of'], clips: ['条', 'clips'],
   copyOut: ['复制这些素材到…', 'Copy these clips to…'], exportOut: ['导出为新表格…', 'Export as new table…'], openSheet: ['用表格软件打开', 'Open in spreadsheet app'],
   copied: ['已复制', 'Copied'], exported: ['已导出', 'Exported'],
-  reveal: ['在文件夹中显示', 'Show in folder'], close: ['关闭', 'Close'], confirm: ['确认这条', 'Confirm'], saved: ['已写回表格', 'Saved to the table'],
+  reveal: ['在文件夹中显示', 'Show in folder'], removeOne: ['从记录中移除', 'Remove from list'], removeShown: ['移除显示的这些记录', 'Remove these from list'],
+  removeAsk: ['从表格里移除这 {n} 条记录？视频文件不会被删除，下次扫描同一个文件夹时会重新分析。', 'Remove {n} entries from the table? Video files are not deleted; they will be analysed again next time you scan the folder.'],
+  removed: ['已移除', 'Removed'], close: ['关闭', 'Close'], confirm: ['确认这条', 'Confirm'], saved: ['已写回表格', 'Saved to the table'],
   confirmNext: ['确认，下一条', 'Confirm and next'], skip: ['跳过', 'Skip'], exitReview: ['退出复核', 'Leave review'],
   reviewDone: ['复核完了', 'Review finished'], keysHint: ['数字键选答案，回车确认，→ 跳过', 'Number keys choose, Enter confirms, → skips'],
   yes: ['是', 'Yes'], no: ['否', 'No'], lowConf: ['把握不大', 'Low confidence'], transcript: ['转写', 'Transcript'], note: ['备注', 'Note'],
@@ -476,7 +478,8 @@ function renderDetail() {
     r.note ? el('p', { class: 'hint', text: r.note }) : null,
     el('div', { class: 'detail-actions' },
       r.review.length ? el('button', { class: 'btn primary', type: 'button', text: t('confirm'), onclick: guard(async () => { await saveReview(r, picks); toast(t('saved')); await loadLibrary(); }) }) : null,
-      el('button', { class: 'btn', type: 'button', text: t('reveal'), onclick: guard(() => api('reveal', { id: r.id })) })), workflow].filter(Boolean));
+      el('button', { class: 'btn', type: 'button', text: t('reveal'), onclick: guard(() => api('reveal', { id: r.id })) }),
+      el('button', { class: 'btn ghost', type: 'button', text: t('removeOne'), onclick: () => removeRecords([r.id]) })), workflow].filter(Boolean));
 }
 async function saveReview(r, picks) {
   const edit = {};
@@ -571,6 +574,13 @@ $('openSheet').onclick = guard(() => api('open', { output: S.lib.csv }));
 for (const [id, format] of [['toResolve', 'resolve'], ['toPremiere', 'premiere']])
   $(id).onclick = guard(async () => { await api('nle', { output: S.lib.csv, format, ids: S.lib.rows.map(x => x.id) }); toast(t('nleDone')); });
 let searchTimer; $('query').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(guard(async () => { S.query = $('query').value; await loadLibrary(); }), 220); };
+const removeRecords = guard(async ids => {
+  if (!ids.length || !confirm(t('removeAsk').replace('{n}', ids.length))) return;
+  const res = await api('remove', { output: S.lib.csv, ids });
+  if (ids.includes(S.active)) S.active = null;
+  toast(`${t('removed')} ${res.removed} ${t('clips')}`); await loadLibrary();
+});
+$('removeShown').onclick = () => removeRecords(S.lib.rows.map(x => x.id));
 $('copyOut').onclick = guard(async () => {
   const { path } = await api('pick', { kind: 'dest' }); if (!path) return;
   const r = await api('copy', { dest: path, ids: S.lib.rows.map(x => x.id) }); toast(`${t('copied')} ${r.copied} ${t('clips')}`);
