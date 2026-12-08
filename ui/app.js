@@ -4,7 +4,7 @@ const W = {
   viewRun: ['筛选', 'Sift'], viewLib: ['素材库', 'Library'], viewFind: ['找素材', 'Find clips'],
   openDrawer: ['筛选新素材', 'Sift new footage'], drawerTitle: ['筛选预设', 'Sifting presets'],
   drawerSub: ['选场景和文件夹，让 Gemini 先把素材看一遍，右边就能搜。', 'Pick a scenario and a folder; Gemini looks through the footage once, then search on the right.'],
-  runPill: ['正在筛选 {done}/{total}', 'Sifting {done}/{total}'], openFirst: ['在左边选场景和文件夹，开始筛选', 'Pick a scenario and folder on the left to start'], viewAgents: ['接入 Agent', 'Agents'],
+  runPill: ['正在筛选 {done}/{total}', 'Sifting {done}/{total}'], backFind: ['← 返回找素材', '← Back to search'], openFirst: ['在左边选场景和文件夹，开始筛选', 'Pick a scenario and folder on the left to start'], viewAgents: ['接入 Agent', 'Agents'],
   saveKey: ['记住', 'Remember'], keySaved: ['已记住，下次不用再填；Agent 调用时也会用这个 Key', 'Saved; the app and your agents will use it from now on'], key_empty: ['先填入 API Key', 'Enter the API key first'],
   key_invalid_format: ['API Key 含有中文、全角字符或空格，请从 Google AI Studio 重新复制实际密钥。', 'The API key contains unsupported characters. Copy the actual key from Google AI Studio.'],
   agentsTitle: ['把 Sift 接进你的 Agent', 'Use Sift from your agent'],
@@ -143,6 +143,11 @@ function setView(v) {
   $('tab-lib').setAttribute('aria-selected', v === 'lib' || v === 'review'); $('tab-agents').setAttribute('aria-selected', v === 'agents');
   if (v === 'lib') requestAnimationFrame(resizeField);
 }
+function setMode(m) {
+  const run = m === 'run'; if ($('page').classList.contains('mode-run') === run) return;
+  $('page').classList.toggle('mode-run', run); requestAnimationFrame(resizeField);
+  if (run) scrollTo({ top: 0, behavior: 'smooth' });
+}
 function openDrawer() { setView('lib'); $('side').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 function closeDrawer() { }
 function renderHealth() {
@@ -168,7 +173,7 @@ function renderTemplates() {
     for (const p of items) {
       list.append(el('button', {
         class: 'tpl', type: 'button', role: 'radio', 'aria-checked': String(p.id === S.profile),
-        onclick: () => { S.profile = p.id; localStorage.setItem('sift-profile', p.id); renderTemplates(); suggestCsv(); },
+        onclick: () => { S.profile = p.id; localStorage.setItem('sift-profile', p.id); renderTemplates(); suggestCsv(); setMode('run'); },
       }, el('b', { text: tx(p.name) }), el('span', { class: 'meta', text: `${activeCount(p)} ${t('questions')}${p.timeline ? ', ' + t('timelineBadge') : ''}` })));
     }
     box.append(list);
@@ -588,7 +593,7 @@ $('key').oninput = renderHealth;
 $('chkKey').onclick = () => S.health.key || $('key').value.trim() ? null : dialog(t('keyMissingTitle'), t('keyMissing'));
 $('chkFfmpeg').onclick = () => S.health.ffmpeg ? null : dialog(t('ffMissingTitle'), t('ffMissing'));
 $('dlgClose').onclick = () => $('dialog').close();
-$('gotoLib').onclick = guard(async () => { closeDrawer(); setView('lib'); S.filter = 'all'; await loadLibrary(); });
+$('gotoLib').onclick = guard(async () => { setMode('find'); setView('lib'); S.filter = 'all'; await loadLibrary(); });
 $('gotoReview').onclick = guard(openReview);
 $('startReview').onclick = guard(openReview);
 $('rvConfirm').onclick = () => reviewNext(true);
@@ -616,6 +621,7 @@ function renderSmartBar() {
   bar.hidden = !parts.length; bar.replaceChildren(...parts);
 }
 async function runSmart(q) {
+  setMode('find');
   q = (q ?? $('query').value).trim(); if (!q || !S.lib) return;
   $('query').value = q; S.searching = q; S.only = null; S.filter = 'all'; renderSmartBar();
   try {
@@ -644,6 +650,9 @@ function renderExamples() {
   $('examples').replaceChildren(el('span', { text: t('examplesLabel') }), ...list.map(x =>
     el('button', { type: 'button', text: x, title: t('exampleTip'), onclick: guard(() => runSmart(x)) })));
 }
+$('runPill').onclick = () => setMode('run');
+$('backFind').onclick = () => setMode('find');
+$('query').addEventListener('focus', () => setMode('find'));
 $('askShown').onclick = guard(async () => {
   const ids = S.lib?.rows.map(x => x.id) || []; if (!ids.length) return;
   let question = $('query').value.trim();

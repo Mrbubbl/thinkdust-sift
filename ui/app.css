@@ -367,3 +367,13 @@ footer a { color: inherit; }
 @media (max-width: 980px) { .page { grid-template-columns: 1fr; } .side { position: static; max-height: none; overflow: visible; padding: 0; } }
 @media (prefers-reduced-motion: reduce) { .runpill::before { animation: none; } }
 #shownCount { white-space: nowrap; }
+
+/* sifting mode: picking a scenario expands the presets into the full sifting screen */
+.side-head .back { display: none; margin-bottom: 10px; height: 36px; padding: 0 14px; }
+.page.mode-run { grid-template-columns: minmax(0, 1fr); }
+.page.mode-run #view-lib { display: none; }
+.page.mode-run .side { position: static; max-height: none; overflow: visible; padding: 0; }
+.page.mode-run .side-head .back { display: inline-flex; }
+.page.mode-run .side .run { grid-template-columns: minmax(340px, 460px) minmax(0, 1fr); gap: 28px; }
+.page.mode-run .side .field-wrap { height: clamp(260px, 42vh, 460px); }
+@media (max-width: 980px) { .page.mode-run .side .run { grid-template-columns: 1fr; } }
