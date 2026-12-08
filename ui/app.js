@@ -69,7 +69,7 @@ const W = {
   removeAsk: ['从表格里移除这 {n} 条记录？视频文件不会被删除，下次扫描同一个文件夹时会重新分析。', 'Remove {n} entries from the table? Video files are not deleted; they will be analysed again next time you scan the folder.'],
   removed: ['已移除', 'Removed'],
   aiSearch: ['AI 找', 'AI search'], askThese: ['问这些素材', 'Ask these clips'],
-  searchPh: ['搜素材，比如：{ex}（按回车用 AI 找）', 'Search clips, e.g. {ex} (Enter for AI search)'],
+  searchPh: ['描述你要的画面，比如「{ex}」，按回车', 'Describe the shot, e.g. "{ex}", then press Enter'],
   tryAI: ['关键词没搜到。按回车，让 AI 理解这句话来找。', 'No keyword match. Press Enter to let AI search by meaning.'],
   examplesLabel: ['试试搜：', 'Try:'], exampleTip: ['点一下直接搜', 'Click to search'], examples: ['有人在笑的镜头|适合做开头的空镜|有说话的近景|有没有拍到车牌', 'People laughing|Establishing shot for an opening|Close-up with someone talking|Is a licence plate visible'],
   smartFound: ['按「{q}」找到 {n} 条，最相关的在前', '{n} matches for "{q}", best first'], clearSmart: ['清除', 'Clear'],
@@ -683,25 +683,25 @@ async function runSmart(q) {
 $('query').addEventListener('keydown', guard(async e => { if (e.key === 'Enter') { e.preventDefault(); await runSmart(); } }));
 $('aiSearch').onclick = guard(() => runSmart());
 const EXAMPLES = {
-  _: [['在笑的人', '在做饭', '在说话', '空镜', '户外', '两人对话'], ['people laughing', 'cooking', 'talking', 'empty scene', 'outdoors', 'two people talking']],
-  privacy: [['陌生人正脸', '手机屏幕', '门牌', '快递单', '小孩'], ['stranger faces', 'phone screen', 'house number', 'parcel label', 'children']],
-  'ai-avatar': [['口型不对', '手部变形', '表情自然', '背景闪烁'], ['lip sync off', 'warped hands', 'natural expression', 'background flicker']],
-  'ai-video-qa': [['不符合提示词', '人物变形', '镜头自然', '可以直接用'], ['off prompt', 'warped people', 'smooth camera', 'ready to use']],
-  interview: [['讲核心观点', '在笑', '金句', '口误停顿'], ['key point', 'laughing', 'quotable line', 'stumbles']],
-  event: [['气氛热烈', '大合影', '嘉宾致辞', '人群'], ['peak energy', 'group photo', 'speech', 'crowd']],
-  wedding: [['牵手', '流泪', '交换戒指', '开场空镜'], ['holding hands', 'tears', 'ring exchange', 'opening shot']],
-  product: [['产品特写', '演示操作', '开箱', '干净背景'], ['product close-up', 'demo', 'unboxing', 'clean background']],
-  vlog: [['风景', '对着镜头说话', '在吃东西', '在走路'], ['scenery', 'talking to camera', 'eating', 'walking']],
-  'talking-head': [['讲得顺的', '有手势', '要重录', '在笑'], ['smooth take', 'gestures', 'needs retake', 'smiling']],
-  campus: [['校园建筑', '在上课', '在讨论', '活动现场'], ['campus buildings', 'in class', 'discussion', 'event']],
+  _: [['在雪山散步的镜头', '厨房里做饭的近景', '夕阳下的海边', '两个人边走边聊', '对着镜头笑的人'], ['Walking on a snowy mountain', 'Close-up of cooking in a kitchen', 'Beach at sunset', 'Two people chatting while walking', 'Someone smiling at the camera']],
+  privacy: [['拍到路人正脸的镜头', '画面里有手机屏幕的', '能看清门牌或快递单的', '有小孩出镜的'], ['Passers-by faces visible', 'A phone screen in shot', 'House number or parcel label readable', 'Children on camera']],
+  'ai-avatar': [['口型和声音对不上的', '手指或脸部变形的', '表情自然可以直接用的', '背景有闪烁的'], ['Lip sync does not match', 'Fingers or face distorted', 'Natural expression, ready to use', 'Background flickers']],
+  'ai-video-qa': [['和提示词不一样的', '人物走路变形的', '镜头推进最自然的', '可以直接发布的'], ['Differs from the prompt', 'People warp while walking', 'Smoothest push-in', 'Ready to publish']],
+  interview: [['嘉宾讲核心观点的片段', '说着说着笑起来的', '适合做开头金句的', '口误比较多的'], ['Guest states the key point', 'Starts laughing mid-answer', 'A strong opening line', 'Lots of slips']],
+  event: [['全场欢呼的瞬间', '台上大合影', '嘉宾在台上致辞', '观众举手互动'], ['The crowd cheering', 'Group photo on stage', 'Guest speaking on stage', 'Audience raising hands']],
+  wedding: [['新人牵手走过草坪', '妈妈在流泪的', '交换戒指的特写', '适合做开场的场地空镜'], ['Couple walking hand in hand on the lawn', 'Mum in tears', 'Ring exchange close-up', 'Venue shots for the opening']],
+  product: [['手拿产品转一圈的特写', '一步步演示操作的', '拆开包装的瞬间', '白色背景上的产品'], ['Hand turning the product, close-up', 'Step-by-step demo', 'Opening the box', 'Product on a white background']],
+  vlog: [['在雪山散步的镜头', '边走边对着镜头说话', '在街边吃东西', '车窗外的风景'], ['Walking on a snowy mountain', 'Talking to camera while walking', 'Eating street food', 'View from a car window']],
+  'talking-head': [['讲得最顺的一条', '有手势、情绪饱满的', '卡壳需要重录的', '笑得很自然的'], ['The smoothest take', 'Lively, with gestures', 'Stumbled, needs a retake', 'A natural smile']],
+  campus: [['图书馆里学习的学生', '校门和标志性建筑', '课堂上举手发言', '操场上的活动'], ['Students studying in the library', 'Campus gate and landmarks', 'Raising hands in class', 'Events on the sports field']],
 };
 function renderExamples() {
   const pid = S.lib?.profile?.id, pick = EXAMPLES[pid] || EXAMPLES._, list = pick[lang === 'zh' ? 0 : 1];
-  $('query').placeholder = fill('searchPh', { ex: list.slice(0, 3).join(lang === 'zh' ? '、' : ', ') });
+  $('query').placeholder = fill('searchPh', { ex: list[0] });
   $('examples').replaceChildren(el('span', { text: t('examplesLabel') }), ...list.map(x =>
     el('button', { type: 'button', text: x, title: t('exampleTip'), onclick: guard(async () => {
-      $('query').value = x; S.only = null; S.query = x; await loadLibrary();
-      if (!S.lib?.rows.length && S.health.key) await runSmart(x);
+      $('query').value = x;
+      if (S.health.key) await runSmart(x); else { S.only = null; S.query = x; await loadLibrary(); }
     }) })));
 }
 $('runPill').onclick = () => setMode('run');
