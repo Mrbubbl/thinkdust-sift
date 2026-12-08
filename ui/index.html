@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sift · ThinkDust</title>
+<link rel="icon" href="mark.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="bar">
+  <a class="lockup" href="https://thinkdustai.com" target="_blank" rel="noopener" aria-label="ThinkDust">
+    <img src="mark.svg" alt="" width="28" height="28"><span class="word">thinkdust</span>
+  </a>
+  <div class="product"><b>Sift</b><span data-t="tagline"></span></div>
+  <nav class="views" role="tablist">
+    <button role="tab" id="tab-run" aria-selected="true" data-view="run"><span data-t="viewRun"></span></button>
+    <button role="tab" id="tab-lib" aria-selected="false" data-view="lib"><span data-t="viewLib"></span><span class="count" id="libCount"></span></button>
+    <button role="tab" id="tab-agents" aria-selected="false" data-view="agents"><span data-t="viewAgents"></span></button>
+  </nav>
+  <div class="checks">
+    <button class="check" id="chkKey" type="button"><i></i><span>Gemini</span></button>
+    <button class="check" id="chkFfmpeg" type="button"><i></i><span>FFmpeg</span></button>
+    <button class="lang" id="lang" type="button"></button>
+  </div>
+</header>
+
+<main>
+  <!-- RUN -->
+  <section id="view-run" class="run">
+    <div class="steps">
+      <section class="step" id="step1">
+        <h2><span class="n">1</span><span data-t="step1"></span><span class="aside" id="tplCount"></span></h2>
+        <div id="templates"></div>
+        <div id="tplDetail"></div>
+      </section>
+      <section class="step" id="step2">
+        <h2><span class="n">2</span><span data-t="step2"></span></h2>
+        <label class="field-label" data-t="footage"></label>
+        <div class="path"><span class="value empty" id="input"></span><button class="btn" type="button" data-pick="input" data-t="chooseFolder"></button></div>
+        <label class="field-label" data-t="csv"></label>
+        <div class="path"><span class="value empty" id="output"></span><button class="btn ghost" type="button" data-pick="output" data-t="change"></button></div>
+        <p class="hint" id="csvHint"></p>
+      </section>
+      <section class="step" id="step3">
+        <h2><span class="n">3</span><span data-t="step3"></span></h2>
+        <div class="depth" role="radiogroup" id="depth"></div>
+        <p class="hint depth-hint" id="depthHint"></p>
+        <label class="switch"><span><span data-t="trial"></span><small data-t="trialHint"></small></span><input type="checkbox" id="trial" checked></label>
+        <label class="switch"><span><span data-t="whisper"></span><small id="whisperHint"></small></span><input type="checkbox" id="whisper"></label>
+        <details class="more">
+          <summary data-t="advanced"></summary>
+          <label class="field-label" data-t="key"></label>
+          <div class="keyrow"><input class="text" id="key" type="password" autocomplete="off" spellcheck="false"><button class="btn" type="button" id="saveKey" data-t="saveKey"></button></div>
+          <div class="grid2">
+            <div><label class="field-label" data-t="parallel"></label><input class="text" id="concurrency" type="number" min="1" max="32" value="2"></div>
+            <div><label class="field-label" data-t="labels"></label><select class="text" id="labels"><option value="zh">中文</option><option value="en">English</option></select></div>
+          </div>
+          <label class="field-label" data-t="ffmpegDir"></label>
+          <div class="path"><span class="value empty" id="ffmpeg"></span><button class="btn ghost" type="button" data-pick="ffmpeg" data-t="change"></button></div>
+          <label class="field-label" data-t="model"></label>
+          <input class="text" id="model" value="gemini-decision-1" spellcheck="false">
+        </details>
+        <div style="margin-top:18px"><button class="btn primary big" id="start" type="button"></button></div>
+        <p class="hint" data-t="cloud"></p>
+      </section>
+    </div>
+
+    <section class="sieve" aria-labelledby="sieveTitle">
+      <h2 id="sieveTitle" class="sr" data-t="progress"></h2>
+      <div class="sieve-head">
+        <div>
+          <div class="big-number" id="bigNumber">0<small>/ 0</small></div>
+          <div class="status-line" id="statusLine" role="status"></div>
+        </div>
+        <div class="tallies">
+          <div class="tally"><b id="tFlagged">0</b><span data-t="flagged"></span></div>
+          <div class="tally"><b id="tReview">0</b><span data-t="review"></span></div>
+          <div class="tally"><b id="tSkipped">0</b><span data-t="skipped"></span></div>
+          <div class="tally" id="tErrBox"><b id="tErrors">0</b><span data-t="errors"></span></div>
+        </div>
+      </div>
+      <div class="field-wrap"><canvas id="field" aria-hidden="true"></canvas><p class="field-caption" id="fieldCaption"></p></div>
+      <div class="legend" id="legend"></div>
+      <div class="done-actions" id="doneActions" hidden>
+        <button class="btn primary" id="gotoLib" type="button" data-t="seeResults"></button>
+        <button class="btn" id="gotoReview" type="button"></button>
+      </div>
+      <div class="jobs" id="jobs"></div>
+      <div class="errors" id="errors"></div>
+      <details class="more"><summary data-t="log"></summary><pre class="log" id="log"></pre></details>
+    </section>
+  </section>
+
+  <!-- LIBRARY -->
+  <section id="view-lib" hidden>
+    <div class="lib-head">
+      <div class="grow">
+        <h1 class="lib-title" id="libTitle"></h1>
+        <div class="lib-sub" id="libSub"></div>
+      </div>
+      <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><span class="sr" data-t="search"></span><input id="query" type="search"></label>
+      <button class="btn" type="button" data-pick="catalog" data-t="openCsv"></button>
+      <button class="btn primary" type="button" id="startReview"></button>
+    </div>
+    <div class="filters" id="filters"></div>
+    <div class="lib" id="lib">
+      <div>
+        <div class="cards" id="cards"></div>
+        <div class="toolbar" id="libToolbar">
+          <span class="grow" id="shownCount"></span>
+          <button class="btn ghost" type="button" id="copyOut" data-t="copyOut"></button>
+          <button class="btn ghost" type="button" id="exportOut" data-t="exportOut"></button>
+          <button class="btn ghost" type="button" id="toResolve" data-t="toResolve"></button>
+          <button class="btn ghost" type="button" id="toPremiere" data-t="toPremiere"></button>
+          <button class="btn ghost" type="button" id="openSheet" data-t="openSheet"></button>
+        </div>
+      </div>
+      <aside class="detail" id="detail" hidden></aside>
+    </div>
+  </section>
+
+  <!-- AGENTS -->
+  <section id="view-agents" hidden>
+    <div class="lib-head"><div class="grow"><h1 class="lib-title" data-t="agentsTitle"></h1><div class="lib-sub" data-t="agentsSub"></div></div></div>
+    <div class="agents" id="agents"></div>
+    <div class="agent-tips">
+      <h3 data-t="agentTryTitle"></h3>
+      <ul id="agentTry"></ul>
+    </div>
+  </section>
+
+  <!-- REVIEW -->
+  <section id="view-review" hidden>
+    <div class="review-head">
+      <div class="progress" id="rvProgress"></div>
+      <div class="grow" style="flex:1"><div class="lib-sub" id="rvName"></div></div>
+      <button class="btn ghost" type="button" id="rvExit" data-t="exitReview"></button>
+    </div>
+    <div class="review">
+      <div class="stage"><video id="rvVideo" controls preload="metadata"></video><div class="timeline" id="rvTimeline"></div></div>
+      <div class="review-panel">
+        <div id="rvQuestions"></div>
+        <div class="detail-actions">
+          <button class="btn primary" type="button" id="rvConfirm" data-t="confirmNext"></button>
+          <button class="btn ghost" type="button" id="rvSkip" data-t="skip"></button>
+        </div>
+        <div class="keys" id="rvKeys"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer><span>Sift · <a href="https://thinkdustai.com" target="_blank" rel="noopener">ThinkDust AI</a></span><span id="version"></span><span data-t="poweredBy"></span></footer>
+
+<dialog id="dialog"><h3 id="dlgTitle"></h3><div id="dlgBody"></div><div class="actions"><button class="btn primary" id="dlgClose" type="button" data-t="close"></button></div></dialog>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

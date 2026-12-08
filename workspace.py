@@ -1,0 +1,568 @@
+"""Local browser workspace for Sift by ThinkDust. Serves only on 127.0.0.1 behind a random token."""
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import sift as engine
+
+ASSETS = engine.HERE / "ui"
+STATIC = {
+    "": ("index.html", "text/html; charset=utf-8"),
+    "app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "app.css": ("app.css", "text/css; charset=utf-8"),
+    "mark.svg": ("mark.svg", "image/svg+xml"),
+}
+FILTERS = ("all", "review", "flagged", "highlight", "speech", "broll", "junk", "best_take", "portrait", "landscape", "log", "duplicate", "error")
+MAX_ROWS = 400
+
+
+class Workspace:
+    def __init__(self, options):
+        self.options = vars(options)
+        self.lock = threading.RLock()
+        self.cancel = threading.Event()
+        self.running = False
+        self.status = "idle"
+        self.job = {}
+        self.counts = {}
+        self.files = {}
+        self.done = deque(maxlen=4000)
+        self.errors = deque(maxlen=200)
+        self.log = deque(maxlen=200)
+        self.started = None
+        self.last_seen = time.monotonic()
+        self.allowed_media: dict[str, Path] = {}
+        self.catalog_profile = {}
+
+    # -- engine events
+    def event(self, kind, data):
+        with self.lock:
+            if kind == "log":
+                self.log.append(data["message"])
+            elif kind == "stage":
+                self.files[data["path"]] = data
+            elif kind == "error":
+                self.errors.append(data)
+            elif kind == "item_done":
+                self.files.pop(data.get("path"), None)
+                self.done.append({"name": data.get("name"), "flags": data.get("clip_flags", ""),
+                                  "review": data.get("clip_review"), "ok": data.get("ok", True)})
+                self.counts.update({k: v for k, v in data.items() if isinstance(v, (int, float)) and not isinstance(v, bool)})
+            else:
+                self.counts.update({k: v for k, v in data.items() if isinstance(v, (int, float)) and not isinstance(v, bool)})
+
+    def snapshot(self):
+        with self.lock:
+            return dict(status=self.status, running=self.running, counts=dict(self.counts), job=self.job,
+                        files=list(self.files.values()), done=list(self.done), errors=list(self.errors)[-20:],
+                        log=list(self.log), elapsed=(time.monotonic() - self.started) if self.started else 0)
+
+    def start(self, data):
+        with self.lock:
+            if self.running:
+                raise ValueError("busy")
+            if not data.get("input", "").strip():
+                raise ValueError("missing_input")
+            args = ["--input-dir", data["input"], "--profile", data["profile"], "--labels", data.get("labels", "zh"),
+                    "--depth", data.get("depth") or "standard",
+                    "--concurrency", str(int(data.get("concurrency") or 2)), "--model", data.get("model") or engine.DEFAULT_MODEL]
+            if data.get("output", "").strip():
+                args += ["--output-csv", data["output"]]
+            if data.get("trial"):
+                args += ["--limit", "10"]
+            if data.get("whisper"):
+                args.append("--whisper")
+            self.running, self.status = True, "running"
+            self.cancel.clear()
+            self.counts.clear(); self.files.clear(); self.done.clear(); self.errors.clear(); self.log.clear()
+            self.job = {"profile": data["profile"], "input": data["input"], "output": data.get("output", ""),
+                        "trial": bool(data.get("trial"))}
+            self.started = time.monotonic()
+
+        def run():
+            code = 1
+            try:
+                code = engine.main(args, on_event=self.event, stop_requested=self.cancel.is_set,
+                                   ffmpeg_dir=data.get("ffmpeg") or None, key_override=data.get("key") or None)
+            except SystemExit as exc:
+                code = exc.code
+            except Exception as exc:
+                self.event("log", {"message": f"{type(exc).__name__}: {exc}"})
+            finally:
+                with self.lock:
+                    self.running = False
+                    self.files.clear()
+                    self.status = {0: "done", 130: "stopped"}.get(code, "error")
+
+        threading.Thread(target=run, daemon=True, name="sift-run").start()
+
+    # -- library
+    def library(self, data):
+        path = csv_path(data.get("output"))
+        columns, rows = engine.read_catalog(path)
+        profiles = engine.load_profiles()
+        pid = next((r.get("profile") for r in rows if r.get("profile")), None)
+        profile = profiles.get(pid)
+        lang = engine.detect_label_lang(profile, rows) if profile else "zh"
+        self.catalog_profile[str(path)] = (pid, lang)
+        query = (data.get("query") or "").casefold().split()
+        wanted = data.get("filter", "all")
+        counts = dict.fromkeys(FILTERS, 0)
+        out = []
+        media = {}
+        for row in rows:
+            view = describe_row(profile, row, lang, path)
+            media[view["id"]] = Path(row["file_path"])
+            for key in view["groups"]:
+                counts[key] += 1
+            counts["all"] += 1
+            if wanted != "all" and wanted not in view["groups"]:
+                continue
+            haystack = " ".join(str(v) for v in row.values()).casefold()
+            if query and not all(term in haystack for term in query):
+                continue
+            if len(out) < MAX_ROWS:
+                out.append(view)
+        with self.lock:
+            self.allowed_media = media
+        meta = None
+        if profile:
+            meta = {"id": profile["id"], "name": profile["name"], "timeline": bool(profile["timeline_seconds"]),
+                    "questions": [question_meta(q) for q in profile["questions"]], "lang": lang}
+        return {"rows": out, "counts": counts, "profile": meta, "total": len(rows), "shown": len(out),
+                "csv": str(path)}
+
+    def media_path(self, item_id: str) -> Path:
+        with self.lock:
+            path = self.allowed_media.get(item_id)
+        if path is None or not path.is_file():
+            raise FileNotFoundError(item_id)
+        return path
+
+
+def csv_path(value) -> Path:
+    path = Path(str(value or "")).expanduser()
+    if path.suffix.lower() != ".csv" or not path.is_file():
+        raise ValueError("csv_missing")
+    return path.resolve()
+
+
+def item_id(file_path: str) -> str:
+    import hashlib
+    return hashlib.sha1(file_path.encode("utf-8")).hexdigest()[:16]
+
+
+def question_meta(q):
+    meta = {"id": q["id"], "type": q["type"], "label": q["label"], "ask": q["ask"], "scope": q["scope"], "depth": q["depth"]}
+    if q["type"] == "choice":
+        meta["options"] = [{"id": oid, "label": o["label"], "tags": o["tags"]} for oid, o in q["options"].items()]
+    elif q["type"] == "score":
+        meta["levels"] = q["levels"]
+    else:
+        meta["flag"] = q["flag"]
+    return meta
+
+
+def describe_row(profile, row, lang, csv_file: Path):
+    rid = item_id(row["file_path"])
+    thumb = engine.thumb_path(csv_file, row["file_path"])
+    view = {"id": rid, "path": row["file_path"], "name": Path(row["file_path"]).name,
+            "duration": safe_float(row.get("duration_sec")), "date": row.get("shoot_date", ""),
+            "resolution": row.get("resolution", ""), "note": row.get("note", ""),
+            "transcript": row.get("transcript", ""), "thumb": thumb.is_file(),
+            "meta": {k: row.get(k, "") for k in ("orientation", "fps", "video_codec", "bitrate_mbps", "color", "camera",
+                                                  "timecode", "audio_channels", "gps", "card", "rel_path", "context_file",
+                                                  "duplicate_of", "depth", "shoot_time", "file_size_mb")},
+            "work": {k: row.get(k, "") for k in engine.WORKFLOW_FIELDS},
+            "take_group": row.get("take_group", ""), "best_take": row.get("best_take") == "TRUE",
+            "usable": [{"start": s, "end": e} for s, e in engine.parse_times(row.get("usable_ranges", ""))],
+            "highlight": [{"start": s, "end": e} for s, e in engine.parse_times(row.get("highlight_ranges", ""))],
+            "flags": [f for f in (row.get("flags") or "").split("; ") if f],
+            "review": [r for r in (row.get("needs_review") or "").split(";") if r],
+            "reviewed": [r for r in (row.get("reviewed") or "").split(";") if r],
+            "answers": [], "times": [], "groups": [], "score": None}
+    groups = set()
+    if view["best_take"]:
+        groups.add("best_take")
+    if row.get("duplicate_of"):
+        groups.add("duplicate")
+    if row.get("orientation") in ("竖屏", "Portrait"):
+        groups.add("portrait")
+    elif row.get("orientation") in ("横屏", "Landscape"):
+        groups.add("landscape")
+    if row.get("log_look") == "TRUE":
+        groups.add("log")
+    if view["flags"]:
+        groups.add("flagged")
+    if view["review"]:
+        groups.add("review")
+    if profile is None:
+        view["groups"] = sorted(groups)
+        return view
+    lookup = engine.label_lookup(profile)
+    for q in profile["questions"]:
+        qid = q["id"]
+        value = row.get(qid, "")
+        if value in ("", None):
+            continue
+        answer = {"id": qid, "value": value, "conf": safe_float(row.get(f"{qid}_conf"))}
+        if q["type"] == "yes_no":
+            answer["yes"] = value == "TRUE"
+            answer["p"] = safe_float(row.get(f"{qid}_p"))
+            ranges = engine.parse_times(row.get(f"{qid}_times", ""))
+            if ranges and answer["yes"] and q["role"] != "junk":
+                view["times"] += [{"q": qid, "label": q["label"], "start": s, "end": e} for s, e in ranges]
+            if q["role"] == "junk" and answer["yes"]:
+                groups.add("junk")
+        elif q["type"] == "choice":
+            option = lookup[qid].get(value)
+            answer["option"] = option
+            tags = q["options"].get(option, {}).get("tags", []) if option else []
+            if "speech" in tags:
+                groups.add("speech")
+            if "establishing" in tags:
+                groups.add("broll")
+            if "junk" in tags:
+                groups.add("junk")
+        else:
+            score = safe_float(value)
+            answer["score"] = score
+            if score is not None and view["score"] is None:
+                view["score"] = score
+                if score >= q["highlight_at"]:
+                    groups.add("highlight")
+        view["answers"].append(answer)
+    if "junk" in groups:
+        groups.discard("highlight")
+    view["groups"] = sorted(groups)
+    return view
+
+
+def safe_float(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def health(data=None):
+    data = data or {}
+    engine.load_env()
+    tools, missing = engine.find_tools(data.get("ffmpeg") or None)
+    key = bool((data.get("key") or os.environ.get("GEMINI_API_KEY", "")).strip())
+    try:
+        import google.genai  # noqa: F401
+        sdk = True
+    except ImportError:
+        sdk = False
+    return {"key": key, "ffmpeg": not missing, "missing": missing, "sdk": sdk,
+            "whisper": engine.whisper_available(), "python": sys.version.split()[0],
+            "version": engine.__version__, "user_profiles": str(engine.USER_PROFILES)}
+
+
+def profiles_payload():
+    out = []
+    for p in engine.load_profiles().values():
+        out.append({"id": p["id"], "name": p["name"], "description": p["description"], "group": p["group"],
+                    "timeline": p["timeline_seconds"], "builtin": p["builtin"], "context": p["context"],
+                    "takes": p["group_takes"],
+                    "questions": [question_meta(q) for q in p["questions"]],
+                    "folder_tags": [{"column": t["column"], "label": t["label"]} for t in p["folder_tags"]]})
+    order = {"check": 0, "organize": 1}
+    out.sort(key=lambda p: (order.get(p["group"], 2), 0 if p["id"] == "general" else 1))
+    return out
+
+
+def self_command() -> list[str]:
+    """How to start this app again without a window (file dialogs, the MCP server)."""
+    if getattr(sys, "frozen", False):
+        cli = engine.APP_DIR / ("sift-cli.exe" if os.name == "nt" else "sift-cli")
+        return [str(cli if cli.exists() else Path(sys.executable))]
+    python = Path(sys.executable)
+    if python.name.lower() == "pythonw.exe":
+        python = python.with_name("python.exe")
+    return [str(python), str(Path(__file__).resolve().with_name("app.py"))]
+
+
+def open_path(path: Path, reveal=False):
+    if os.name == "nt":
+        if reveal:
+            subprocess.Popen(["explorer", "/select,", str(path)])
+        else:
+            os.startfile(str(path))
+    elif sys.platform == "darwin":
+        subprocess.Popen(["open", "-R", str(path)] if reveal else ["open", str(path)])
+    else:
+        subprocess.Popen(["xdg-open", str(path.parent if reveal else path)],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def pick(kind):
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    if kind in ("input", "ffmpeg", "dest"):
+        value = filedialog.askdirectory(parent=root)
+    elif kind == "output":
+        value = filedialog.asksaveasfilename(parent=root, defaultextension=".csv", confirmoverwrite=False,
+                                            filetypes=[("CSV", "*.csv")])
+    elif kind == "export":
+        value = filedialog.asksaveasfilename(parent=root, defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+    else:
+        value = filedialog.askopenfilename(parent=root, filetypes=[("CSV", "*.csv")])
+    root.destroy()
+    return value
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Sift by ThinkDust workspace")
+    parser.add_argument("--input-dir", default="")
+    parser.add_argument("--output-csv", default="")
+    parser.add_argument("--ffmpeg-dir", default="")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--pick", choices=("input", "ffmpeg", "output", "catalog", "dest", "export"))
+    options = parser.parse_args(argv)
+    if options.pick:
+        print(pick(options.pick))
+        return
+    ws = Workspace(options)
+    token = "/" + secrets.token_urlsafe(24) + "/"
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_):
+            pass
+
+        def headers_common(self, mime, length, status=200, extra=()):
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(length))
+            for k, v in extra:
+                self.send_header(k, v)
+            self.end_headers()
+
+        def send(self, data, mime="application/json"):
+            body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode()
+            self.headers_common(mime, len(body))
+            self.wfile.write(body)
+
+        def allowed(self):
+            host = f"127.0.0.1:{self.server.server_port}"
+            return (self.headers.get("Host") == host and self.path.startswith(token)
+                    and self.headers.get("Origin", "http://" + host) == "http://" + host)
+
+        def send_file(self, path: Path, mime: str):
+            size = path.stat().st_size
+            start, end = 0, size - 1
+            status = 200
+            rng = self.headers.get("Range")
+            if rng and (m := re.match(r"bytes=(\d*)-(\d*)", rng)):
+                if m.group(1):
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else size - 1
+                elif m.group(2):
+                    start = max(0, size - int(m.group(2)))
+                end = min(end, size - 1, start + 8 * 1024 * 1024 - 1)
+                status = 206
+            length = end - start + 1
+            extra = [("Accept-Ranges", "bytes")]
+            if status == 206:
+                extra.append(("Content-Range", f"bytes {start}-{end}/{size}"))
+            self.headers_common(mime, length, status, extra)
+            with path.open("rb") as stream:
+                stream.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = stream.read(min(1 << 20, remaining))
+                    if not chunk:
+                        break
+                    try:
+                        self.wfile.write(chunk)
+                    except (BrokenPipeError, ConnectionResetError):
+                        return
+                    remaining -= len(chunk)
+
+        def do_GET(self):
+            if not self.allowed():
+                return self.send_error(403)
+            ws.last_seen = time.monotonic()
+            parts = urlsplit(self.path[len(token):])
+            name, query = parts.path, parse_qs(parts.query)
+            try:
+                if name == "state":
+                    return self.send(ws.snapshot())
+                if name == "config":
+                    return self.send(ws.options)
+                if name == "profiles":
+                    return self.send(profiles_payload())
+                if name == "health":
+                    return self.send(health())
+                if name in ("media", "thumb"):
+                    item = query.get("id", [""])[0]
+                    path = ws.media_path(item)
+                    if name == "thumb":
+                        csv_file = csv_path(query.get("csv", [""])[0])
+                        thumb = engine.thumb_path(csv_file, str(path))
+                        if not thumb.is_file():
+                            return self.send_error(404)
+                        return self.send_file(thumb, "image/jpeg")
+                    mime = mimetypes.guess_type(path.name)[0] or "video/mp4"
+                    if path.suffix.lower() in (".mov", ".m4v"):
+                        mime = "video/mp4"
+                    return self.send_file(path, mime)
+                if name in STATIC:
+                    file, mime = STATIC[name]
+                    return self.send((ASSETS / file).read_bytes(), mime)
+            except (FileNotFoundError, ValueError):
+                return self.send_error(404)
+            return self.send_error(404)
+
+        def do_POST(self):
+            if not self.allowed() or self.headers.get_content_type() != "application/json":
+                return self.send_error(403)
+            ws.last_seen = time.monotonic()
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= 2_000_000:
+                    return self.send_error(413)
+                data = json.loads(self.rfile.read(size))
+                action = self.path[len(token):]
+                result = {}
+                if action == "start":
+                    ws.start(data)
+                elif action == "stop":
+                    ws.cancel.set()
+                elif action == "health":
+                    result = health(data)
+                elif action == "save_key":
+                    if not str(data.get("key", "")).strip():
+                        raise ValueError("key_empty")
+                    engine.save_api_key(data["key"])
+                    result = health()
+                elif action == "agents":
+                    import agents
+                    result = {"agents": agents.status(self_command())}
+                elif action == "agent_install":
+                    import agents
+                    result = agents.install(data["id"], self_command())
+                elif action == "pick":
+                    result["path"] = subprocess.check_output(
+                        [*self_command(), "--pick", data["kind"]], encoding="utf-8",
+                        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).strip()
+                elif action == "suggest":
+                    folder = Path(data.get("input") or "").expanduser()
+                    result["path"] = str(folder / f"sift-{data.get('profile', 'general')}.csv") if folder.is_dir() else ""
+                    result["exists"] = Path(result["path"]).is_file() if result["path"] else False
+                elif action == "library":
+                    result = ws.library(data)
+                elif action == "open":
+                    open_path(csv_path(data["output"]))
+                elif action == "reveal":
+                    open_path(ws.media_path(data["id"]), reveal=True)
+                elif action == "review":
+                    path = csv_path(data["output"])
+                    if ws.running and Path(ws.job.get("output") or "").resolve() == path:
+                        raise ValueError("busy_csv")
+                    pid, lang = ws.catalog_profile.get(str(path), (None, "zh"))
+                    profile = engine.load_profiles().get(pid) or {"questions": []}
+                    id_to_path = {k: str(v) for k, v in ws.allowed_media.items()}
+                    edits = {id_to_path[i]: v for i, v in data["edits"].items() if i in id_to_path}
+                    result["changed"] = engine.apply_review(path, profile, edits, lang)
+                elif action == "copy":
+                    dest = Path(data["dest"]).expanduser()
+                    if not dest.is_dir():
+                        raise ValueError("dest_missing")
+                    copied = 0
+                    for i in data["ids"]:
+                        source = ws.media_path(i)
+                        target = dest / source.name
+                        n = 1
+                        while target.exists():
+                            target = dest / f"{source.stem} ({n}){source.suffix}"
+                            n += 1
+                        shutil.copy2(source, target)
+                        copied += 1
+                    result["copied"] = copied
+                elif action == "export":
+                    path = csv_path(data["output"])
+                    target = Path(data["target"]).expanduser()
+                    wanted = {str(ws.media_path(i)) for i in data["ids"]}
+                    columns, rows = engine.read_catalog(path)
+                    with target.open("w", encoding="utf-8-sig", newline="") as stream:
+                        writer = csv.DictWriter(stream, columns, quoting=csv.QUOTE_ALL)
+                        writer.writeheader()
+                        writer.writerows(r for r in rows if str(Path(r["file_path"])) in wanted)
+                    result["exported"] = len(wanted)
+                elif action == "nle":
+                    import export_nle
+                    path = csv_path(data["output"])
+                    wanted = {str(ws.media_path(i)) for i in data["ids"]}
+                    _, rows = engine.read_catalog(path)
+                    rows = [r for r in rows if str(Path(r["file_path"])) in wanted]
+                    target = export_nle.export(path, data["format"], None, rows)
+                    result["path"] = str(target)
+                    open_path(target, reveal=True)
+                elif action == "new_profile":
+                    base = engine.load_profiles().get(data["from"])
+                    if base is None:
+                        raise ValueError("profile_missing")
+                    engine.USER_PROFILES.mkdir(parents=True, exist_ok=True)
+                    stem = f"{base['id']}-custom"
+                    target = engine.USER_PROFILES / f"{stem}.yaml"
+                    n = 2
+                    while target.exists():
+                        target = engine.USER_PROFILES / f"{stem}-{n}.yaml"
+                        n += 1
+                    content = Path(base["source"]).read_text(encoding="utf-8")
+                    content = re.sub(r"(?m)^id: .*$", f"id: {target.stem}", content, count=1)
+                    content = re.sub(r"(?m)^(name:\n  zh: )(.*)$", r"\1\2（自定义）", content, count=1)
+                    target.write_text(content, encoding="utf-8")
+                    open_path(target)
+                    result["path"] = str(target)
+                elif action == "open_profiles":
+                    engine.USER_PROFILES.mkdir(parents=True, exist_ok=True)
+                    open_path(engine.USER_PROFILES)
+                else:
+                    return self.send_error(404)
+                self.send(result)
+            except (ValueError, KeyError, OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+                self.send({"error": str(exc)})
+
+    with ThreadingHTTPServer(("127.0.0.1", options.port), Handler) as server:
+        url = f"http://127.0.0.1:{server.server_port}{token}"
+        if sys.stdout:
+            print(f"Sift workspace · {url}", flush=True)
+        if not options.no_browser:
+            webbrowser.open(url)
+        server.timeout = 2
+        while ws.running or time.monotonic() - ws.last_seen < 600:
+            server.handle_request()
+
+
+if __name__ == "__main__":
+    main()

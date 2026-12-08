@@ -1,0 +1,220 @@
+# Sift by ThinkDust · 场景模板 / scenario template
+# 复制这个文件到 ~/.thinkdust-sift/profiles/ 再修改，同 id 会覆盖内置模板。
+# Copy to ~/.thinkdust-sift/profiles/ and edit; a file with the same id replaces the built-in one.
+#
+# 问题类型 / question types:
+#   yes_no  是否题，可设 threshold（判为“是”的概率线）和 flag（“是”算作需要注意）
+#   choice  单选题，选项可带 tags：speech 有人声 · silent 无音轨时使用 · junk 废片 · establishing 空镜 · flag 需要注意 · lang_zh/lang_en/lang_mixed 转写语言
+#   score   打分题，levels 从低到高
+# scope: all（音画一起）· audio（只听音轨）· visual（只看画面）
+# review_below: 置信度低于这个值，进入“待复核”
+# timeline_seconds: 大于 0 时按这个秒数分段判断，CSV 里记录时间段
+
+id: campus
+name:
+  zh: 校园与教育活动
+  en: Campus and education
+group: organize
+description:
+  zh: 校园、图书馆、实验室、教育展和学生活动。按文件夹名识别学校，名单可以在模板里改。
+  en: Campus, libraries, labs, education fairs and student life. Schools come from folder names; edit the list in the template.
+exclude_folders:
+- 导出
+- export
+- 下载
+- downloads
+folder_tags:
+- column: school
+  label:
+    zh: 学校
+    en: School
+  keywords:
+    示例大学: 示例大学
+    Example University: Example University
+- column: activity
+  label:
+    zh: 活动
+    en: Activity
+  default: 日常拍摄
+  keywords:
+    访校: 访校实拍
+    教育展: 教育展
+    开放日: 开放日
+    Open Day: Open Day
+    采访: 学生采访
+    直播: 直播录像
+questions:
+- id: junk
+  type: yes_no
+  role: junk
+  depth: lite
+  label:
+    zh: 废片
+    en: Unusable
+  ask:
+    zh: 这段画面是否因严重过曝或欠曝、严重失焦、剧烈晃动，或误触拍到地面、口袋而无法使用？
+    en: Is the footage unusable because of severe over/under-exposure, heavy blur, violent shake, or an accidental recording of the floor or a pocket?
+  'yes':
+    zh: 技术问题或误触，主要画面不能进成片
+    en: Technical failure or accidental recording; not usable in an edit
+  'no':
+    zh: 主体画面可辨认，可以使用
+    en: Main picture is readable and usable
+- id: audio
+  type: choice
+  scope: audio
+  label:
+    zh: 收音
+    en: Sound
+  ask:
+    zh: 根据实际音轨，哪一项最符合主要收音？
+    en: Based on the actual audio track, which best describes the main sound?
+  options:
+    solo_speech:
+      zh: 清晰单人讲话
+      en: One clear speaker
+      tags:
+      - speech
+    group_speech:
+      zh: 多人对话或讲座
+      en: Conversation or talk
+      tags:
+      - speech
+    music:
+      zh: 音乐为主
+      en: Mostly music
+    ambient:
+      zh: 环境声
+      en: Ambient sound
+    damaged:
+      zh: 收音损坏（风噪、爆音、回声）
+      en: Damaged audio (wind, clipping, echo)
+    silent:
+      zh: 静音
+      en: Silent
+      tags:
+      - silent
+- id: language
+  type: choice
+  scope: audio
+  label:
+    zh: 语言
+    en: Language
+  ask:
+    zh: 实际能听到什么语言？没有可辨认人声时选“无人声”，不要依据字幕判断。
+    en: Which spoken language can be heard? Choose "no speech" if no voice is audible; ignore subtitles.
+  options:
+    mandarin:
+      zh: 普通话
+      en: Mandarin
+      tags:
+      - lang_zh
+    cantonese:
+      zh: 粤语
+      en: Cantonese
+      tags:
+      - lang_zh
+    english:
+      zh: 英语
+      en: English
+      tags:
+      - lang_en
+    mixed:
+      zh: 中英混杂
+      en: Chinese-English mix
+      tags:
+      - lang_mixed
+    other:
+      zh: 其他语言
+      en: Other language
+    none:
+      zh: 无人声
+      en: No speech
+      tags:
+      - silent
+- id: scene
+  type: choice
+  scope: visual
+  label:
+    zh: 场景
+    en: Scene
+  ask:
+    zh: 主体画面位于哪类空间？根据画面中能看到的证据选最接近的一项。
+    en: Where is the main action? Choose the closest option based on what is visible.
+  options:
+    campus_exterior:
+      zh: 标志性建筑与校园户外
+      en: Landmark buildings and grounds
+    library:
+      zh: 图书馆与自习空间
+      en: Library and study space
+    lab:
+      zh: 实验室与专业设备
+      en: Labs and equipment
+    classroom:
+      zh: 教室与讲座
+      en: Classroom or lecture
+    campus_life:
+      zh: 校园生活、餐饮与住宿
+      en: Campus life, dining and housing
+    fair:
+      zh: 教育展与宣讲会
+      en: Education fair or info session
+    city:
+      zh: 城市街景
+      en: City streets
+    other:
+      zh: 其他
+      en: Other
+- id: shot
+  type: choice
+  label:
+    zh: 镜头用途
+    en: Shot type
+  ask:
+    zh: 从剪辑用途看，这段素材最适合当哪一类镜头？
+    en: From an editor's point of view, what kind of shot is this best used as?
+  options:
+    interview:
+      zh: 人物采访
+      en: Interview
+      tags:
+      - speech
+    student_life:
+      zh: 学生学习或社交跟拍
+      en: Students studying or socialising
+    establishing:
+      zh: 建筑或环境空镜
+      en: Building or environment wide
+      tags:
+      - establishing
+    detail:
+      zh: 设备、标识或细节特写
+      en: Equipment, sign or detail
+      tags:
+      - establishing
+    junk:
+      zh: 废片
+      en: Unusable
+      tags:
+      - junk
+- id: quality
+  type: score
+  depth: lite
+  label:
+    zh: 可用度
+    en: Usability
+  ask:
+    zh: 综合构图、光线和所需声音，这段素材进成片的可用度？不需要同期声的空镜也可以是好素材。
+    en: Considering framing, light and any sound it needs, how usable is this clip in a finished edit? B-roll without sync sound can still score high.
+  levels:
+  - zh: 1 不可用：主要画面或必需的声音严重损坏
+    en: '1 Unusable: picture or required sound badly damaged'
+  - zh: 2 勉强：问题明显，只能局部当辅助素材
+    en: '2 Weak: clear problems, only usable in parts'
+  - zh: 3 普通：主体清楚，常规剪辑可用
+    en: '3 Fine: subject clear, usable with normal editing'
+  - zh: 4 良好：构图光线好，声音干净，可以直接用
+    en: '4 Good: well framed and lit, clean sound'
+  - zh: 5 精华：画面突出，可作为成片重点镜头
+    en: '5 Standout: a hero shot for the edit'

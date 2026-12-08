@@ -1,0 +1,37 @@
+name: Build Sift for macOS
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            platform: AppleSilicon
+          - runner: macos-15-intel
+            platform: Intel
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install build dependencies
+        run: python -m pip install -r requirements.txt 'pyinstaller>=6,<7'
+      - name: Build and smoke-test
+        run: |
+          python -m PyInstaller --noconfirm --clean sift.spec
+          test -x dist/Sift.app/Contents/MacOS/Sift
+          dist/Sift.app/Contents/MacOS/sift-cli cli --list-profiles
+      - name: Package app
+        run: ditto -c -k --sequesterRsrc --keepParent dist/Sift.app "Sift-macOS-${{ matrix.platform }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Sift-macOS-${{ matrix.platform }}
+          path: Sift-macOS-${{ matrix.platform }}.zip
+          if-no-files-found: error

@@ -1,0 +1,162 @@
+# Sift by ThinkDust · 场景模板 / scenario template
+# 复制这个文件到 ~/.thinkdust-sift/profiles/ 再修改，同 id 会覆盖内置模板。
+# Copy to ~/.thinkdust-sift/profiles/ and edit; a file with the same id replaces the built-in one.
+#
+# 问题类型 / question types:
+#   yes_no  是否题，可设 threshold（判为“是”的概率线）和 flag（“是”算作需要注意）
+#   choice  单选题，选项可带 tags：speech 有人声 · silent 无音轨时使用 · junk 废片 · establishing 空镜 · flag 需要注意 · lang_zh/lang_en/lang_mixed 转写语言
+#   score   打分题，levels 从低到高
+# scope: all（音画一起）· audio（只听音轨）· visual（只看画面）
+# review_below: 置信度低于这个值，进入“待复核”
+# timeline_seconds: 大于 0 时按这个秒数分段判断，CSV 里记录时间段
+
+id: ai-avatar
+name:
+  zh: 数字人视频质检
+  en: AI avatar video QA
+group: check
+context: true
+review_below: 0.65
+description:
+  zh: 检查 HeyGen、D-ID、Synthesia、可灵等生成的数字人口播：口型、声音、面部、字幕，以及和脚本是否一致。视频旁放同名 .script.txt 即可对照脚本。
+  en: 'Check avatar videos from HeyGen, D-ID, Synthesia and similar tools: lip sync, voice, face, captions, and whether it matches the script. Put a same-name .script.txt next to each video.'
+questions:
+- id: script_match
+  type: choice
+  depth: lite
+  label:
+    zh: 与脚本一致
+    en: Matches the script
+  ask:
+    zh: 对照随视频提供的参考脚本，画面和说出的内容是否一致？没有提供脚本时选“未提供”。
+    en: Compared with the reference script supplied with the video, does what is shown and said match? Choose "not supplied" if there is no script.
+  options:
+    match:
+      zh: 一致
+      en: Matches
+    minor:
+      zh: 少量偏差
+      en: Minor differences
+    mismatch:
+      zh: 明显不一致
+      en: Clearly different
+      tags:
+      - flag
+    none:
+      zh: 未提供
+      en: Not supplied
+- id: lip_sync
+  type: yes_no
+  label:
+    zh: 口型不同步
+    en: Lip sync off
+  ask:
+    zh: 嘴型是否和说话声音明显对不上（提前、延后或张合不匹配）？
+    en: Is the mouth clearly out of sync with the voice (early, late or mismatched shapes)?
+  flag: true
+  scope: all
+  depth: lite
+- id: face_artifact
+  type: yes_no
+  label:
+    zh: 面部瑕疵
+    en: Face artefacts
+  ask:
+    zh: 牙齿、眼睛、嘴角或脸部边缘是否出现模糊、闪烁、变形？
+    en: Do teeth, eyes, mouth corners or face edges blur, flicker or deform?
+  flag: true
+  scope: all
+  depth: lite
+- id: voice_robotic
+  type: yes_no
+  label:
+    zh: 声音机械
+    en: Robotic voice
+  ask:
+    zh: 声音是否明显机械、断句奇怪、语调平或有电流声？
+    en: Does the voice sound clearly robotic, with odd pauses, flat intonation or artefacts?
+  flag: true
+  scope: audio
+- id: mispronounce
+  type: yes_no
+  label:
+    zh: 读错词
+    en: Mispronunciation
+  ask:
+    zh: 品牌名、人名、专有名词或英文单词是否读错或读得不自然？
+    en: Are brand names, names, terms or English words mispronounced?
+  flag: true
+  scope: audio
+  depth: deep
+- id: gaze
+  type: yes_no
+  label:
+    zh: 眼神不自然
+    en: Unnatural gaze
+  ask:
+    zh: 眼神是否呆滞、长时间不眨眼，或者视线方向奇怪？
+    en: Is the gaze glassy, unblinking for long stretches, or pointed oddly?
+  flag: true
+  scope: all
+- id: hands_body
+  type: yes_no
+  label:
+    zh: 手部或肢体异常
+    en: Hands or body glitches
+  ask:
+    zh: 手势、手指或身体动作是否畸形、抖动或穿模？
+    en: Are gestures, fingers or body movements malformed, jittery or clipping?
+  flag: true
+  scope: all
+- id: background
+  type: yes_no
+  label:
+    zh: 背景或抠像问题
+    en: Background or keying issues
+  ask:
+    zh: 背景是否穿帮，人物边缘是否有抠像毛边、闪烁或透明？
+    en: Is the background wrong, or do the avatar's edges show keying fringes, flicker or transparency?
+  flag: true
+  scope: all
+- id: caption_error
+  type: yes_no
+  label:
+    zh: 字幕错误
+    en: Caption errors
+  ask:
+    zh: 画面字幕是否有错别字，或和说出的内容对不上？
+    en: Do on-screen captions contain typos or differ from what is said?
+  flag: true
+  scope: all
+  depth: deep
+- id: watermark
+  type: yes_no
+  label:
+    zh: 水印
+    en: Watermark
+  ask:
+    zh: 画面上是否有平台水印或试用标记？
+    en: Is there a platform watermark or trial badge?
+  flag: true
+  scope: all
+  depth: lite
+- id: quality
+  type: score
+  depth: lite
+  label:
+    zh: 可用度
+    en: Usability
+  ask:
+    zh: 作为可以直接发布的数字人视频，整体质量如何？
+    en: How ready to publish is this avatar video overall?
+  levels:
+  - zh: 1 不可用：主要画面或必需的声音严重损坏
+    en: '1 Unusable: picture or required sound badly damaged'
+  - zh: 2 勉强：问题明显，只能局部当辅助素材
+    en: '2 Weak: clear problems, only usable in parts'
+  - zh: 3 普通：主体清楚，常规剪辑可用
+    en: '3 Fine: subject clear, usable with normal editing'
+  - zh: 4 良好：构图光线好，声音干净，可以直接用
+    en: '4 Good: well framed and lit, clean sound'
+  - zh: 5 精华：画面突出，可作为成片重点镜头
+    en: '5 Standout: a hero shot for the edit'
