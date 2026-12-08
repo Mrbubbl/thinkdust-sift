@@ -329,3 +329,14 @@ footer a { color: inherit; }
 .frame-strip { display: flex; gap: 4px; margin-top: 4px; }
 .frame-strip button { flex: 1; min-width: 0; overflow: hidden; border-radius: 8px; cursor: pointer; }
 .frame-strip img { width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block; }
+
+/* smart search + ask */
+.smart-toggle[aria-pressed="true"] { background: var(--ink); color: var(--white); border-color: var(--ink); }
+.smartbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: -8px 0 20px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 14px; font-size: 14px; }
+.smartbar .grow { flex: 1 1 240px; }
+.smartbar .bar { flex: 0 0 160px; height: 4px; background: var(--line); border-radius: 2px; overflow: hidden; }
+.smartbar .bar i { display: block; height: 100%; background: var(--ink); transition: width .3s; }
+.asked { display: grid; gap: 6px; margin: 12px 0; font-size: 14px; }
+.asked div { display: flex; justify-content: space-between; gap: 12px; }
+.asked b { white-space: nowrap; }
+.relevance { font-size: 12px; color: var(--graphite); }

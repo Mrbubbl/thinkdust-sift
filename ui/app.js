@@ -47,7 +47,17 @@ const W = {
   copied: ['已复制', 'Copied'], exported: ['已导出', 'Exported'],
   reveal: ['在文件夹中显示', 'Show in folder'], removeOne: ['从记录中移除', 'Remove from list'], removeShown: ['移除显示的这些记录', 'Remove these from list'],
   removeAsk: ['从表格里移除这 {n} 条记录？视频文件不会被删除，下次扫描同一个文件夹时会重新分析。', 'Remove {n} entries from the table? Video files are not deleted; they will be analysed again next time you scan the folder.'],
-  removed: ['已移除', 'Removed'], close: ['关闭', 'Close'], confirm: ['确认这条', 'Confirm'], saved: ['已写回表格', 'Saved to the table'],
+  removed: ['已移除', 'Removed'],
+  smartToggle: ['用一句话找', 'Search by sentence'], smartPh: ['描述你要找的画面，按回车', 'Describe the shot, press Enter'],
+  smartFound: ['按「{q}」找到 {n} 条，最相关的在前', '{n} matches for "{q}", best first'], clearSmart: ['清除', 'Clear'],
+  smartWorking: ['正在找「{q}」…', 'Searching for "{q}"…'], askBtn: ['对这些素材提问…', 'Ask about these clips…'],
+  askPrompt: ['想问这些素材什么？例如：画面里有没有出现手机屏幕', 'What do you want to ask? e.g. Is a phone screen visible?'],
+  askConfirm: ['Gemini 会重新看这 {n} 条视频来回答，可能要几分钟，也会用掉更多额度。继续吗？', 'Gemini will watch these {n} clips again. This can take minutes and uses more quota. Continue?'],
+  askRunning: ['正在提问「{q}」：{done}/{total}', 'Asking "{q}": {done}/{total}'], askDone: ['「{q}」：{n} 条回答是', '"{q}": {n} said yes'],
+  askErrors: ['，{n} 条出错', ', {n} failed'], askStop: ['停止', 'Stop'], asked: ['提问记录', 'Questions asked'],
+  no_key: ['还没有 Gemini API Key，请先在「开始」页填写并记住。', 'No Gemini API key yet. Add it on the Run page.'],
+  ffmpeg_missing: ['找不到 FFmpeg。', 'FFmpeg not found.'], question_missing: ['请输入问题。', 'Type a question.'],
+  busy: ['有任务正在进行，等它结束再试。', 'A task is running; try again when it finishes.'], nothing_selected: ['没有可提问的素材。', 'No clips to ask about.'], close: ['关闭', 'Close'], confirm: ['确认这条', 'Confirm'], saved: ['已写回表格', 'Saved to the table'],
   confirmNext: ['确认，下一条', 'Confirm and next'], skip: ['跳过', 'Skip'], exitReview: ['退出复核', 'Leave review'],
   reviewDone: ['复核完了', 'Review finished'], keysHint: ['数字键选答案，回车确认，→ 跳过', 'Number keys choose, Enter confirms, → skips'],
   yes: ['是', 'Yes'], no: ['否', 'No'], lowConf: ['把握不大', 'Low confidence'], transcript: ['转写', 'Transcript'], note: ['备注', 'Note'],
@@ -347,7 +357,8 @@ addEventListener('resize', resizeField);
 /* ------------------------------------------------ library */
 async function loadLibrary() {
   if (!S.output) return;
-  S.lib = await api('library', { output: S.output, query: S.query, filter: S.filter });
+  S.lib = await api('library', { output: S.output, query: S.smart ? '' : S.query, filter: S.filter, only: S.only ? S.only.map(m => m[0]) : null });
+  renderSmartBar();
   if (S.active && !S.lib.rows.find(r => r.id === S.active)) S.active = null;
   renderLibrary();
 }
@@ -397,6 +408,7 @@ function renderLibrary() {
             r.best_take ? el('span', { class: 'bestpill', text: t('best') }) : null),
           ['竖屏', 'Portrait'].includes(r.meta?.orientation) ? el('span', { class: 'orient', title: r.meta.orientation, html: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/></svg>' }) : null),
         el('div', { class: 'title', text: r.name, title: r.path }),
+        S.only ? el('div', { class: 'relevance', text: `${Math.round((S.only.find(m => m[0] === r.id)?.[1] || 0) * 100)}%` }) : null,
         el('div', { class: 'sub', text: r.folder, title: r.folder }),
         el('div', { class: 'sub' }, scoreDots(r.score), el('span', { class: 'tag', text: r.summary || choice || r.note || r.date })));
       if (!r.frames?.length) return card;
@@ -475,6 +487,7 @@ function renderDetail() {
     r.summary ? el('p', { text: r.summary }) : null,
     r.batch_note ? el('p', { text: r.batch_note }) : null,
     r.transcript ? el('div', { class: 'transcript' }, el('b', { text: t('transcript') + ' ' }), r.transcript) : null,
+    r.asked?.length ? el('div', { class: 'asked' }, el('b', { text: t('asked') }), r.asked.map(a => el('div', {}, el('span', { text: a.q }), el('b', { text: `${a.yes ? t('yes') : t('no')} ${Math.round(a.p * 100)}%` })))) : null,
     r.note ? el('p', { class: 'hint', text: r.note }) : null,
     el('div', { class: 'detail-actions' },
       r.review.length ? el('button', { class: 'btn primary', type: 'button', text: t('confirm'), onclick: guard(async () => { await saveReview(r, picks); toast(t('saved')); await loadLibrary(); }) }) : null,
@@ -573,7 +586,53 @@ $('rvExit').onclick = guard(async () => { S.review = null; setView('lib'); S.fil
 $('openSheet').onclick = guard(() => api('open', { output: S.lib.csv }));
 for (const [id, format] of [['toResolve', 'resolve'], ['toPremiere', 'premiere']])
   $(id).onclick = guard(async () => { await api('nle', { output: S.lib.csv, format, ids: S.lib.rows.map(x => x.id) }); toast(t('nleDone')); });
-let searchTimer; $('query').oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(guard(async () => { S.query = $('query').value; await loadLibrary(); }), 220); };
+let searchTimer; $('query').oninput = () => { if (S.smart) return; clearTimeout(searchTimer); searchTimer = setTimeout(guard(async () => { S.query = $('query').value; await loadLibrary(); }), 220); };
+const fill = (key, vars) => Object.entries(vars).reduce((s, [k, v]) => s.replace('{' + k + '}', v), t(key));
+function renderSmartBar() {
+  const bar = $('smartBar'), a = S.ask || {};
+  $('smartToggle').setAttribute('aria-pressed', String(!!S.smart));
+  $('query').placeholder = S.smart ? t('smartPh') : '';
+  const parts = [];
+  if (a.status === 'running') {
+    parts.push(el('span', { class: 'grow', text: fill('askRunning', { q: a.question, done: a.done || 0, total: a.total || 0 }) }),
+      el('span', { class: 'bar' }, el('i', { style: `width:${a.total ? Math.round(100 * a.done / a.total) : 0}%` })),
+      el('button', { class: 'btn ghost', type: 'button', text: t('askStop'), onclick: guard(() => api('ask_stop', {})) }));
+  } else if (S.searching) {
+    parts.push(el('span', { class: 'grow', text: fill('smartWorking', { q: S.searching }) }));
+  } else if (S.only) {
+    parts.push(el('span', { class: 'grow', text: S.onlyLabel }),
+      el('button', { class: 'btn ghost', type: 'button', text: t('clearSmart'), onclick: guard(async () => { S.only = null; S.onlyLabel = ''; await loadLibrary(); }) }));
+  }
+  bar.hidden = !parts.length; bar.replaceChildren(...parts);
+}
+$('smartToggle').onclick = guard(async () => { S.smart = !S.smart; if (!S.smart && S.only && !S.ask?.matches) { S.only = null; } renderSmartBar(); $('query').focus(); if (!S.smart) await loadLibrary(); });
+$('query').addEventListener('keydown', guard(async e => {
+  if (!S.smart || e.key !== 'Enter' || !S.lib) return;
+  const q = $('query').value.trim(); if (!q) return;
+  e.preventDefault(); S.searching = q; S.only = null; S.filter = 'all'; renderSmartBar();
+  try {
+    const res = await api('smart_search', { output: S.lib.csv, query: q, key: $('key').value.trim() });
+    S.only = res.matches; S.onlyLabel = fill('smartFound', { q, n: res.matches.length });
+  } finally { S.searching = null; }
+  await loadLibrary();
+}));
+$('askShown').onclick = guard(async () => {
+  const ids = S.lib.rows.map(x => x.id); if (!ids.length) return;
+  const question = (prompt(t('askPrompt')) || '').trim(); if (!question) return;
+  if (!confirm(fill('askConfirm', { n: ids.length }))) return;
+  S.ask = await api('ask_start', { output: S.lib.csv, ids, question, ffmpeg: S.ffmpeg, key: $('key').value.trim() });
+  renderSmartBar(); pollAsk();
+});
+async function pollAsk() {
+  S.ask = await api('ask_status', {}); renderSmartBar();
+  if (S.ask.status === 'running') { setTimeout(guard(pollAsk), 1500); return; }
+  if (S.ask.status === 'error') { toast(S.ask.error); return; }
+  if (S.ask.matches) {
+    S.only = S.ask.matches; S.filter = 'all';
+    S.onlyLabel = fill('askDone', { q: S.ask.question, n: S.ask.yes }) + (S.ask.errors ? fill('askErrors', { n: S.ask.errors }) : '');
+    await loadLibrary();
+  }
+}
 const removeRecords = guard(async ids => {
   if (!ids.length || !confirm(t('removeAsk').replace('{n}', ids.length))) return;
   const res = await api('remove', { output: S.lib.csv, ids });

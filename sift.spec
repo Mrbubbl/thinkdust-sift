@@ -16,7 +16,7 @@ if ffmpeg_dir.is_dir():
 icon = str(root / "assets" / ("icon.ico" if sys.platform == "win32" else "icon.png"))
 
 a = Analysis([str(root / "app.py")], pathex=[str(root)], datas=datas, binaries=binaries,
-             hiddenimports=["workspace", "mcp_server", "export_nle", "agents", "sift", "yaml", "dotenv", "tkinter",
+             hiddenimports=["workspace", "mcp_server", "export_nle", "agents", "sift", "ask", "yaml", "dotenv", "tkinter",
                             "tkinter.filedialog"],
              excludes=["faster_whisper", "ctranslate2", "torch", "pkg_resources", "setuptools"], noarchive=False)
 pyz = PYZ(a.pure)

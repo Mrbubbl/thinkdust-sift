@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import csv
 import json
 import mimetypes
@@ -20,6 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import sift as engine
+import ask as asker
 
 ASSETS = engine.HERE / "ui"
 STATIC = {
@@ -49,6 +51,9 @@ class Workspace:
         self.last_seen = time.monotonic()
         self.allowed_media: dict[str, Path] = {}
         self.catalog_profile = {}
+        self.ask_state = {"status": "idle"}
+        self.ask_cancel = threading.Event()
+        self.search_cache = {}
 
     # -- engine events
     def event(self, kind, data):
@@ -132,6 +137,10 @@ class Workspace:
         counts = dict.fromkeys(FILTERS, 0)
         out = []
         media = {}
+        only = data.get("only")
+        order = {p: i for i, p in enumerate(only)} if isinstance(only, list) else None
+        if order is not None:
+            rows = sorted((r for r in rows if item_id(r["file_path"]) in order), key=lambda r: order[item_id(r["file_path"])])
         for row in rows:
             view = describe_row(profile, row, lang, path)
             media[view["id"]] = Path(row["file_path"])
@@ -210,7 +219,9 @@ def describe_row(profile, row, lang, csv_file: Path):
             "flags": [f for f in (row.get("flags") or "").split("; ") if f],
             "review": [r for r in (row.get("needs_review") or "").split(";") if r],
             "reviewed": [r for r in (row.get("reviewed") or "").split(";") if r],
-            "answers": [], "times": [], "groups": [], "score": None}
+            "answers": [], "times": [], "groups": [], "score": None,
+            "asked": [{"q": c[len(c.split("：")[0]) + 1:] if c.startswith("问：") else c[3:], "yes": v[0], "p": v[1]}
+                      for c in asker.ask_columns(list(row)) if (v := asker.parse_cell(row.get(c, "")))]}
     groups = set()
     if view["best_take"]:
         groups.add("best_take")
@@ -534,6 +545,61 @@ def main(argv=None):
                     id_to_path = {k: str(v) for k, v in ws.allowed_media.items()}
                     edits = {id_to_path[i]: v for i, v in data["edits"].items() if i in id_to_path}
                     result["changed"] = engine.apply_review(path, profile, edits, lang)
+                elif action == "smart_search":
+                    path = csv_path(data["output"])
+                    query = (data.get("query") or "").strip()
+                    stamp = (str(path), path.stat().st_mtime, query)
+                    if stamp not in ws.search_cache:
+                        _, rows = engine.read_catalog(path)
+                        pid, lang = ws.catalog_profile.get(str(path), (None, "zh"))
+                        found = asyncio.run(asker.smart_search(rows, query, lang, asker.api_key(data.get("key"))))
+                        ranked = sorted(found.items(), key=lambda kv: -kv[1])
+                        ws.search_cache = {stamp: [[item_id(p), round(s, 3)] for p, s in ranked]}
+                    result["matches"] = ws.search_cache[stamp]
+                elif action == "ask_start":
+                    path = csv_path(data["output"])
+                    question = (data.get("question") or "").strip()
+                    if not question:
+                        raise ValueError("question_missing")
+                    if ws.running or ws.ask_state.get("status") == "running":
+                        raise ValueError("busy")
+                    tools, missing = engine.find_tools(data.get("ffmpeg") or None)
+                    if missing:
+                        raise ValueError("ffmpeg_missing")
+                    key = asker.api_key(data.get("key"))
+                    with ws.lock:
+                        wanted = [str(ws.allowed_media[i]) for i in data["ids"] if i in ws.allowed_media]
+                    _, rows = engine.read_catalog(path)
+                    by_path = {str(Path(r["file_path"])): r for r in rows}
+                    items = [{"path": by_path[w]["file_path"], "duration": safe_float(by_path[w].get("duration_sec"))}
+                             for w in wanted if w in by_path]
+                    if not items:
+                        raise ValueError("nothing_selected")
+                    pid, lang = ws.catalog_profile.get(str(path), (None, "zh"))
+                    ws.ask_cancel.clear()
+                    ws.ask_state = {"status": "running", "done": 0, "total": len(items), "question": question}
+
+                    def progress(done, total):
+                        ws.ask_state.update(done=done, total=total)
+
+                    def work():
+                        try:
+                            res = asyncio.run(asker.ask_videos(items, question, lang, key, tools, progress,
+                                                               ws.ask_cancel.is_set))
+                            column, yes, errors = asker.write_answers(path, question, lang, res)
+                            ranked = sorted(((item_id(p), v) for p, v in res.items() if isinstance(v, float) and v >= 0.5),
+                                            key=lambda kv: -kv[1])
+                            ws.ask_state.update(status="stopped" if ws.ask_cancel.is_set() else "done", column=column,
+                                                yes=yes, errors=errors, matches=[[i, round(v, 3)] for i, v in ranked])
+                        except Exception as exc:
+                            ws.ask_state.update(status="error", error=f"{type(exc).__name__}: {exc}")
+
+                    threading.Thread(target=work, daemon=True, name="sift-ask").start()
+                    result.update(ws.ask_state)
+                elif action == "ask_status":
+                    result.update(ws.ask_state)
+                elif action == "ask_stop":
+                    ws.ask_cancel.set()
                 elif action == "remove":
                     path = csv_path(data["output"])
                     if ws.running and Path(ws.job.get("output") or "").resolve() == path:
