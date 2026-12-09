@@ -1080,23 +1080,38 @@ def short_clip_row(profile: dict, row: dict, lang: str):
     refresh_status(profile, row, lang)
 
 
+NO_SPEECH = "（未识别到语音）"
+
+
 def speech_language(profile: dict, row: dict):
-    """Return (has_speech, whisper_language) from options tagged speech / lang_*."""
+    """Return (has_speech, whisper_language, multilingual) for a clip that has an audio track.
+
+    Speech counts as heard when an answered option is tagged speech or lang_*, or when the spoken-language question
+    got any answer other than its "silent" option ("other language"). A clip is skipped only when the template asked
+    about voices and the answers say there are none; if it never asked, the clip is transcribed."""
     lookup = label_lookup(profile)
-    has_speech, language, multilingual = False, None, False
+    asked = has_speech = multilingual = False
+    language = None
     for q in profile["questions"]:
         if q["type"] != "choice":
+            continue
+        option_tags = [o.get("tags", []) for o in q["options"].values()]
+        is_language = any(t.startswith("lang_") for tags in option_tags for t in tags)
+        if not is_language and not any("speech" in tags for tags in option_tags):
             continue
         option = lookup[q["id"]].get(str(row.get(q["id"], "")))
         if option is None:
             continue
-        tags = q["options"][option]["tags"]
-        has_speech |= "speech" in tags
+        asked = True
+        tags = q["options"][option].get("tags", [])
+        has_speech |= "speech" in tags or (is_language and "silent" not in tags)
         for tag in tags:
             if tag.startswith("lang_"):
                 code = tag[5:]
                 multilingual |= code == "mixed"
                 language = None if code == "mixed" else code
+    if not asked:
+        return True, None, True
     return has_speech, language, multilingual
 
 
@@ -1419,6 +1434,20 @@ class Catalog:
                 self.write(csv_bytes(row.get(c) or "" for c in self.columns))
         self.migrated = True
 
+    def rows(self) -> list[dict]:
+        self.stream.seek(0)
+        raw = self.stream.read().decode("utf-8-sig")
+        self.stream.seek(0, os.SEEK_END)
+        return [r for r in csv.DictReader(io.StringIO(raw, newline="")) if r.get("file_path")]
+
+    def rewrite(self, rows: list[dict]):
+        """Replace every record in place (the table stays locked by this run)."""
+        data = codecs.BOM_UTF8 + csv_bytes(self.columns) + b"".join(
+            csv_bytes(r.get(c) or "" for c in self.columns) for r in rows)
+        self.stream.seek(0)
+        self.stream.truncate()
+        self.write(data)
+
     def append(self, row: dict):
         self.write(csv_bytes(row.get(field, "") for field in self.columns))
         self.done.add(Path(row["file_path"]))
@@ -1670,7 +1699,7 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
         try:
             text = await whisper.transcribe(proxy, language, multilingual)
             speech_state["failures"] = 0
-            return text
+            return text.strip() or NO_SPEECH  # marks the clip as done, so it is not transcribed again
         except Exception as exc:
             speech_state["failures"] += 1
             if not speech_state["told"]:
@@ -1681,6 +1710,34 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
                 whisper.close()
                 whisper = None
             return ""
+
+    async def backfill_transcripts():
+        """Clips sifted earlier without transcription get their transcript now (needs audio and, if the template
+        asked, a voice). Finished clips are otherwise skipped, so this is the only way to fill them in."""
+        rows = catalog.rows()
+        todo = []
+        for row in rows:
+            if row.get("transcript") or row.get("duplicate_of") or str(row.get("audio_channels", "")).strip() in ("", "0"):
+                continue
+            if not Path(row["file_path"]).is_file() or not speech_language(profile, row)[0]:
+                continue
+            todo.append(row)
+        if not todo:
+            return
+        notice(f"给之前筛过的 {len(todo)} 条补上语音转写…")
+        emit("stage", path="", name=f"补转写 {len(todo)} 条", stage="transcribe", fraction=None)
+        filled = 0
+        for row in todo:
+            if whisper is None:
+                break
+            speech, language, multilingual = speech_language(profile, row)
+            text = await safe_transcribe(Path(row["file_path"]), language, multilingual)
+            if text:
+                row["transcript"] = text
+                filled += 1
+        if filled:
+            catalog.rewrite(rows)
+            notice(f"已补上 {filled} 条转写。")
 
     decider = Decider(client, args.model, api_slots, announce,
                       lambda exc: notice(str(exc)), on_wait)
@@ -1886,6 +1943,8 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+    if whisper is not None and not stats.quota:
+        await backfill_transcripts()
     if stats.quota >= 2 or (stats.quota and not stats.added):
         emit("quota", errors=stats.errors)
 

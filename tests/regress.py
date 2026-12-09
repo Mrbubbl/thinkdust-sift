@@ -281,6 +281,25 @@ _, rows = engine.read_catalog(F / "sift-general.csv")
 check("transcript comes from the external faster-whisper (works with new PyAV)", rows and rows[0].get("transcript") == "在雪山上散步",
       (st.get("status"), st.get("log", [])[-5:], rows[0].get("transcript") if rows else None))
 
+H = FX / "H"
+for i, color in enumerate(["coral", "gold", "plum"]):
+    make_video(H / f"room{i}.mp4", color)
+os.environ["SIFT_WHISPER_PYTHON"] = "/nonexistent"
+engine._EXTERNAL_PYTHON.clear()
+(engine.USER_HOME / "whisper.json").unlink()
+post("start", {"input": str(H), "output": "", "profile": "privacy", "depth": "standard", "labels": "zh", "whisper": True})
+wait_run()
+_, rows = engine.read_catalog(H / "sift-privacy.csv")
+check("without faster-whisper the run still finishes, no transcripts", len(rows) == 3 and not any(r.get("transcript") for r in rows))
+os.environ["SIFT_WHISPER_PYTHON"] = str(stub_python)
+engine._EXTERNAL_PYTHON.clear()
+post("start", {"input": str(H), "output": "", "profile": "privacy", "depth": "standard", "labels": "zh", "whisper": True})
+st = wait_run()
+_, rows = engine.read_catalog(H / "sift-privacy.csv")
+check("re-run fills in transcripts of clips sifted earlier", len(rows) == 3 and all(r.get("transcript") == "在雪山上散步" for r in rows),
+      (st.get("status"), [r.get("transcript") for r in rows], st.get("log", [])[-4:]))
+check("other columns kept when filling in", all(r.get("fingerprint") and r.get("analyzed_at") for r in rows))
+
 G = FX / "G"
 for i, color in enumerate(["teal", "maroon", "lime", "silver"]):
     make_video(G / f"talk{i}.mp4", color)
@@ -293,6 +312,15 @@ _, rows = engine.read_catalog(G / "sift-general.csv")
 check("a transcription failure does not fail the clip", st.get("status") == "done" and len(rows) == 4 and not any(r.get("error") for r in rows),
       (st.get("status"), [r.get("error") for r in rows]))
 check("the failure is reported in the run log", any("语音转写出错" in line for line in st.get("log", [])), st.get("log", [])[-6:])
+
+# when to transcribe
+profiles = engine.load_profiles()
+general, privacy = profiles["general"], profiles["privacy"]
+check("music with Mandarin heard is transcribed", engine.speech_language(general, {"audio": "音乐为主", "language": "普通话"})[:2] == (True, "zh"),
+      engine.speech_language(general, {"audio": "音乐为主", "language": "普通话"}))
+check("'other language' is transcribed", engine.speech_language(general, {"audio": "环境声", "language": "其他语言"})[0] is True)
+check("no voice heard is skipped", engine.speech_language(general, {"audio": "音乐为主", "language": "无人声"})[0] is False)
+check("a template that never asks about voices still transcribes", engine.speech_language(privacy, {})[0] is True)
 
 # agents
 at = post("agent_test")
