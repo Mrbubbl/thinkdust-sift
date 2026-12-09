@@ -3,6 +3,7 @@
 Behaviour is steered with environment variables read on every call:
   FAKE_GEMINI_FAIL=quota   every Decisions request fails with 429 (daily quota)
   FAKE_GEMINI_FAIL=embed   the embedding model answers 404 (forces the full frame scan)
+  FAKE_GEMINI_SPEECH=1     every clip is answered as having speech
 Clips whose text mentions "snow" (or 雪) match searches about snow; everything else does not.
 """
 from __future__ import annotations
@@ -60,7 +61,10 @@ class _Decisions:
                 answers[qid] = SimpleNamespace(noul=value, confidence=0.9, choice=None, score=None)
             elif q["type"] == "choice":
                 options = list(q["criteria"])
-                answers[qid] = SimpleNamespace(noul=None, confidence=0.8, choice=options[int(seed * len(options)) % len(options)], score=None)
+                pick = options[int(seed * len(options)) % len(options)]
+                if os.environ.get("FAKE_GEMINI_SPEECH"):  # every clip "has someone talking in Chinese"
+                    pick = next((o for o in options if "speech" in o), options[0])
+                answers[qid] = SimpleNamespace(noul=None, confidence=0.8, choice=pick, score=None)
             else:
                 top = len(q["criteria"]) - 1
                 answers[qid] = SimpleNamespace(noul=None, confidence=0.8, choice=None, score=round(seed * top, 2))

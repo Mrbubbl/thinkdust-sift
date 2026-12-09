@@ -1115,14 +1115,163 @@ def _has_onnxruntime() -> bool:
     return importlib.util.find_spec("onnxruntime") is not None
 
 
+WHISPER_WORKER = r'''
+import json, sys
+out, sys.stdout = sys.stdout, sys.stderr
+from faster_whisper import WhisperModel
+try:
+    import onnxruntime  # noqa: F401
+    vad = True
+except Exception:
+    vad = False
+device = "cpu"
+try:
+    from ctranslate2 import get_cuda_device_count
+    if get_cuda_device_count() > 0:
+        device = "cuda"
+except Exception:
+    pass
+model = None
+for line in sys.stdin:
+    req = json.loads(line)
+    try:
+        for attempt in (0, 1):
+            try:
+                if model is None:
+                    model = WhisperModel("small", device=device, compute_type="float16" if device == "cuda" else "int8")
+                segments, _ = model.transcribe(req["path"], task="transcribe", language=req.get("language"),
+                                               multilingual=bool(req.get("multilingual")), vad_filter=vad)
+                text = " ".join(t for s in segments if (t := s.text.strip()))
+                break
+            except RuntimeError:
+                if device == "cpu" or attempt:
+                    raise
+                model, device = None, "cpu"
+        res = {"ok": True, "text": text, "device": device}
+    except Exception as exc:
+        res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    out.write(json.dumps(res, ensure_ascii=False) + "\n")
+    out.flush()
+'''
+
+
+def _python_candidates() -> list[str]:
+    """Python interpreters on this computer that might have faster-whisper (the packaged app has its own Python)."""
+    seen, out = set(), []
+
+    def add(path):
+        if path and str(path) not in seen and Path(path).is_file():
+            seen.add(str(path))
+            out.append(str(path))
+
+    add(os.environ.get("SIFT_WHISPER_PYTHON"))
+    for folder in (APP_DIR, HERE, APP_DIR.parent, HERE.parent):
+        for venv in ("whisper-venv", ".venv", "venv"):
+            add(folder / venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python3"))
+    home = Path.home()
+    if os.name == "nt":
+        local = Path(os.environ.get("LOCALAPPDATA", home / "AppData" / "Local"))
+        for pattern in ("Python/pythoncore-*/python.exe", "Programs/Python/Python3*/python.exe"):
+            for exe in sorted(local.glob(pattern), reverse=True):
+                add(exe)
+        for exe in sorted(Path("C:/").glob("Python3*/python.exe"), reverse=True):
+            add(exe)
+        for root in (home / "miniconda3", home / "anaconda3", local / "miniconda3", local / "anaconda3"):
+            add(root / "python.exe")
+        for name in ("python.exe", "python3.exe"):
+            found = shutil.which(name)
+            if found and "WindowsApps" not in found:
+                add(found)
+    else:
+        for exe in ("/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"):
+            add(exe)
+        for exe in sorted(Path("/Library/Frameworks/Python.framework/Versions").glob("*/bin/python3"), reverse=True):
+            add(exe)
+        for root in (home / "miniconda3", home / "anaconda3", home / "miniforge3"):
+            add(root / "bin" / "python3")
+        add(shutil.which("python3"))
+    return out
+
+
+_EXTERNAL_PYTHON: list = []
+
+
+def whisper_python() -> str | None:
+    """A Python on this computer that can import faster_whisper (checked once, remembered in the user folder)."""
+    import time as _time
+    if _EXTERNAL_PYTHON and (_EXTERNAL_PYTHON[0] or _time.monotonic() - _EXTERNAL_PYTHON[1] < 300):
+        return _EXTERNAL_PYTHON[0]  # a miss is re-checked after 5 minutes, so a fresh install is picked up
+    _EXTERNAL_PYTHON.clear()
+    memo = USER_HOME / "whisper.json"
+    try:
+        known = json.loads(memo.read_text(encoding="utf-8")).get("python")
+    except (OSError, ValueError):
+        known = None
+    candidates = _python_candidates()
+    if known and Path(known).is_file():
+        candidates.insert(0, known)
+    found = None
+    for exe in dict.fromkeys(candidates):
+        if not getattr(sys, "frozen", False) and Path(exe).absolute() == Path(sys.executable).absolute():
+            continue
+        try:
+            ok = subprocess.run([exe, "-c", "import faster_whisper"], capture_output=True, timeout=40,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            ok = False
+        if ok:
+            found = exe
+            break
+    _EXTERNAL_PYTHON.extend([found, _time.monotonic()])
+    try:
+        USER_HOME.mkdir(parents=True, exist_ok=True)
+        memo.write_text(json.dumps({"python": found}), encoding="utf-8")
+    except OSError:
+        pass
+    return found
+
+
 class Whisper:
     def __init__(self, notify):
         self.lock = asyncio.Lock()
         self.model = None
         self.device = "cpu"
         self.notify = notify
+        self.worker = None
+        self.external = None if _whisper_in_process() else whisper_python()
+
+    def close(self):
+        if self.worker:
+            try:
+                self.worker.stdin.close()
+                self.worker.wait(timeout=10)
+            except Exception:
+                self.worker.kill()
+            self.worker = None
+
+    def _external_sync(self, proxy: Path, language, multilingual) -> str:
+        if self.worker is None or self.worker.poll() is not None:
+            self.notify(f"语音转写使用本机 Python：{self.external}")
+            self.worker = subprocess.Popen(
+                [self.external, "-u", "-c", WHISPER_WORKER], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        request = {"path": str(proxy), "language": language, "multilingual": bool(multilingual)}
+        self.worker.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
+        self.worker.stdin.flush()
+        line = self.worker.stdout.readline()
+        if not line:
+            self.worker = None
+            raise RuntimeError("本机 faster-whisper 意外退出")
+        reply = json.loads(line)
+        if not reply.get("ok"):
+            raise RuntimeError(reply.get("error") or "转写失败")
+        return reply.get("text", "")
 
     def transcribe_sync(self, proxy: Path, language, multilingual) -> str:
+        if self.external:
+            return self._external_sync(proxy, language, multilingual)
         from faster_whisper import WhisperModel
         if self.model is None:
             try:
@@ -1155,12 +1304,17 @@ class Whisper:
                 raise
 
 
-def whisper_available() -> bool:
+def _whisper_in_process() -> bool:
     try:
         import importlib.util
         return importlib.util.find_spec("faster_whisper") is not None
     except Exception:
         return False
+
+
+def whisper_available() -> bool:
+    """faster-whisper in Sift's own Python, or in another Python installed on this computer."""
+    return _whisper_in_process() or whisper_python() is not None
 
 
 # ---------------------------------------------------------------- CSV
@@ -1488,7 +1642,7 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
         if whisper_available():
             whisper = Whisper(notice)
         else:
-            notice("未安装 faster-whisper，本次跳过转写。安装：pip install -r requirements-whisper.txt")
+            notice("没找到 faster-whisper（Sift 自带的和本机其他 Python 都没有），本次跳过转写。安装：pip install faster-whisper")
 
     decider = Decider(client, args.model, api_slots, announce,
                       lambda exc: notice(str(exc)), on_wait)
@@ -1711,6 +1865,8 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
                f"Gemini reported {decider.reported_input_tokens:,} input tokens across {decider.usage_responses} responses")
     if stats.errors:
         notice(f"{'错误日志' if lang == 'zh' else 'Error log'} · {error_log}")
+    if whisper:
+        whisper.close()
     LAST_SUMMARY.clear()
     LAST_SUMMARY.update(csv=str(args.output_csv), profile=profile["id"], depth=args.depth, errors_log=str(error_log),
                         reported_input_tokens=decider.reported_input_tokens, usage_responses=decider.usage_responses,

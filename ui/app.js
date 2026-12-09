@@ -39,7 +39,7 @@ const W = {
   csvNew: ['会新建这个表格，每处理完一条就写入一行。', 'A new table is created and each clip is saved as soon as it is done.'],
   trial: ['先试 10 条', 'Try 10 clips first'], trialHint: ['看看标签准不准，再跑全部', 'Check the labels before running everything'],
   whisper: ['语音转写', 'Transcribe speech'], whisperOn: ['在本机转写有人声的片段', 'Transcribes clips with speech on this computer'],
-  whisperOff: ['需要另外安装 faster-whisper', 'Needs faster-whisper installed'],
+  whisperOff: ['没找到 faster-whisper：在电脑上的 Python 里运行 pip install faster-whisper，几分钟后会自动识别', 'faster-whisper not found: run pip install faster-whisper in a Python on this computer; Sift picks it up within minutes'],
   advanced: ['更多设置', 'More settings'], key: ['Gemini API Key（留空则读取 .env）', 'Gemini API key (blank uses .env)'],
   parallel: ['同时请求数', 'Parallel requests'], labels: ['标签语言', 'Label language'], ffmpegDir: ['FFmpeg 文件夹', 'FFmpeg folder'],
   model: ['模型', 'Model'], start: ['开始筛选', 'Start sifting'], startTrial: ['试跑 10 条', 'Try 10 clips'], stop: ['停止', 'Stop'],

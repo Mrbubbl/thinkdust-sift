@@ -245,6 +245,32 @@ _, rows = engine.read_catalog(D / "sift-general.csv")
 check("resume after quota sifts everything", st.get("status") == "done" and len(rows) == 5 and not any(r.get("error") for r in rows),
       (st.get("status"), len(rows)))
 
+# speech: faster-whisper living in another Python on this computer (like the packaged app on Windows)
+stub = WORK / "whisper-python"
+subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(stub)], check=True)
+site = next((stub / "lib").glob("python3*/site-packages")) if (stub / "lib").is_dir() else stub / "Lib" / "site-packages"
+(site / "faster_whisper").mkdir(parents=True)
+(site / "faster_whisper" / "__init__.py").write_text(
+    "from types import SimpleNamespace\n"
+    "class WhisperModel:\n"
+    "    def __init__(self, *a, **k): pass\n"
+    "    def transcribe(self, path, **k): return [SimpleNamespace(text='在雪山上散步')], None\n", encoding="utf-8")
+stub_python = stub / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+os.environ["SIFT_WHISPER_PYTHON"] = str(stub_python)
+engine._EXTERNAL_PYTHON.clear()  # forget the earlier "not installed" answer, as a restart would
+check("faster-whisper found in another Python", engine.whisper_python() == str(stub_python), engine.whisper_python())
+check("health reports transcription available", post("health").get("whisper") is True, post("health"))
+check("choice remembered in the user folder", json.loads((engine.USER_HOME / "whisper.json").read_text())["python"] == str(stub_python))
+F = FX / "F"
+make_video(F / "talk.mp4", "olive")
+os.environ["FAKE_GEMINI_SPEECH"] = "1"
+post("start", {"input": str(F), "output": "", "profile": "general", "depth": "standard", "labels": "zh", "whisper": True})
+st = wait_run()
+os.environ.pop("FAKE_GEMINI_SPEECH")
+_, rows = engine.read_catalog(F / "sift-general.csv")
+check("transcript comes from the external faster-whisper", rows and rows[0].get("transcript") == "在雪山上散步",
+      (st.get("status"), st.get("log", [])[-5:], rows[0].get("transcript") if rows else None))
+
 # agents
 at = post("agent_test")
 check("agent connection test (MCP handshake)", at.get("ok") and len(at.get("tools", [])) == 12, at)
