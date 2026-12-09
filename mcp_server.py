@@ -130,7 +130,7 @@ def tool_run(args):
     folder = Path(args["folder"]).expanduser()
     template = args.get("template") or "general"
     depth = args.get("depth") or "standard"
-    output = Path(args["output_csv"]).expanduser() if args.get("output_csv") else folder / f"sift-{template}.csv"
+    output = Path(args["output_csv"]).expanduser() if args.get("output_csv") else engine.default_table(folder, template, create=True)
     estimate = sources.estimate(folder, output, depth)
     if output.is_file() and sources.table_busy(output):
         raise RuntimeError("This table is being written by another Sift task (the app or another agent)")
@@ -188,7 +188,7 @@ def tool_folder(args):
 def tool_estimate(args):
     folder = Path(args["folder"]).expanduser()
     template = args.get("template") or "general"
-    return sources.estimate(folder, folder / f"sift-{template}.csv", args.get("depth") or "standard")
+    return sources.estimate(folder, engine.default_table(folder, template), args.get("depth") or "standard")
 
 
 def _items(args):

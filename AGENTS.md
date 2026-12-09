@@ -47,3 +47,4 @@ For new footage: `sift_estimate` → confirm with the user → `sift_run` → po
 - If a table is busy (the app or another agent is writing it), wait; do not write to it.
 - Results never move or delete footage. Copying selected clips is done from the app or by the user.
 - A different template needs a different CSV. Re-running with the same CSV resumes and skips finished clips.
+- Result tables live in one place (default `Documents/Sift 结果表格`, set in the app's Settings or `SIFT_TABLES`), one subfolder per footage folder with a `来源文件夹.txt` naming it. Tables that older versions kept inside a footage folder are still used.

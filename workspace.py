@@ -205,6 +205,9 @@ class Workspace:
                     "questions": [question_meta(q) for q in profile["questions"]], "lang": lang}
         result = {"rows": out, "counts": counts, "profile": meta, "total": len(items), "shown": len(out),
                   "csv": str(path), "missing": missing, "busy": path.is_file() and sources.table_busy(path)}
+        if not hint.get("collection") and not hint.get("project"):
+            owner = engine.folder_of_tables(path.parent)
+            result["folder"] = str(owner if owner is not None else path.parent)
         if hint.get("collection"):
             result["collection"] = {"id": hint["collection"]["id"], "name": hint["collection"]["name"]}
         if hint.get("all"):
@@ -468,9 +471,7 @@ def folder_tables(folder: Path, _profiles=None) -> dict:
     except Exception:
         pass
     tables = []
-    for csv_file in sorted(folder.glob("sift-*.csv"), key=lambda p: p.stat().st_mtime, reverse=True):
-        if csv_file.name.startswith("._"):
-            continue
+    for csv_file in sources.folder_tables(folder):
         try:
             _, rows = engine.read_catalog(csv_file)
         except Exception:
@@ -663,14 +664,27 @@ def main(argv=None):
                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).strip()
                 elif action == "suggest":
                     folder = Path(data.get("input") or "").expanduser()
-                    result["path"] = str(folder / f"sift-{data.get('profile', 'general')}.csv") if folder.is_dir() else ""
+                    result["path"] = str(engine.default_table(folder, data.get("profile", "general"))) if folder.is_dir() else ""
                     result["exists"] = Path(result["path"]).is_file() if result["path"] else False
+                elif action == "tables_place":
+                    if data.get("set") is not None:
+                        chosen = str(data["set"]).strip()
+                        if chosen and not Path(chosen).expanduser().is_dir():
+                            raise ValueError("not_folder")
+                        engine.save_setting("tables_dir", chosen or None)
+                    root = engine.tables_root()
+                    result.update(path=str(root), custom=bool(engine._settings().get("tables_dir")))
+                    if data.get("open"):
+                        root.mkdir(parents=True, exist_ok=True)
+                        open_path(root)
                 elif action == "folder_tables":
                     result.update(folder_tables(Path(str(data.get("input") or "")).expanduser(), ws.profiles if hasattr(ws, "profiles") else None))
                 elif action == "library":
                     result = ws.library(data)
                 elif action == "open":
                     open_path(csv_path(data["output"]))
+                elif action == "reveal_table":
+                    open_path(csv_path(data["output"]), reveal=True)
                 elif action == "reveal":
                     open_path(ws.media_path(data["id"]), reveal=True)
                 elif action == "review":

@@ -375,6 +375,71 @@ def folder_date(name: str, year: int) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------- where result tables live
+SOURCE_NOTE = "来源文件夹.txt"
+
+
+def _settings() -> dict:
+    try:
+        return json.loads((USER_HOME / "settings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_setting(key: str, value) -> None:
+    data = _settings()
+    data[key] = value
+    USER_HOME.mkdir(parents=True, exist_ok=True)
+    (USER_HOME / "settings.json").write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def tables_root() -> Path:
+    """One place for every result table (a subfolder per footage folder). Changeable in Settings."""
+    chosen = os.environ.get("SIFT_TABLES") or _settings().get("tables_dir")
+    if chosen:
+        return Path(chosen).expanduser()
+    documents = Path.home() / "Documents"
+    return (documents if documents.is_dir() else Path.home()) / "Sift 结果表格"
+
+
+def table_dir(folder: Path, create: bool = False) -> Path:
+    """The subfolder holding the tables of one footage folder: its name plus a short code, so two folders with the
+    same name on different drives never share tables. A note inside says which folder it belongs to."""
+    folder = Path(folder).expanduser()
+    try:
+        folder = folder.resolve()
+    except OSError:
+        pass
+    name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", folder.name or folder.anchor.strip(":\\/") or "footage").strip(" .") or "footage"
+    code = hashlib.sha1(str(folder).casefold().encode("utf-8")).hexdigest()[:6]
+    target = tables_root() / f"{name[:60]}-{code}"
+    if create:
+        target.mkdir(parents=True, exist_ok=True)
+        note = target / SOURCE_NOTE
+        if not note.is_file():
+            note.write_text(f"{folder}\n\n这个文件夹里的表格来自上面这个素材文件夹。\n"
+                            f"Tables here belong to the footage folder above.\n", encoding="utf-8")
+    return target
+
+
+def folder_of_tables(directory: Path) -> Path | None:
+    """The footage folder a table subfolder belongs to (None for tables kept inside the footage folder itself)."""
+    try:
+        first = (Path(directory) / SOURCE_NOTE).read_text(encoding="utf-8").splitlines()[0].strip()
+        return Path(first) if first else None
+    except (OSError, IndexError):
+        return None
+
+
+def default_table(folder: Path, profile_id: str, create: bool = False) -> Path:
+    """Where a scenario table for this folder goes. A table already kept inside the footage folder (older Sift)
+    is reused so earlier work resumes; new tables go to the central place."""
+    legacy = Path(folder) / f"sift-{profile_id}.csv"
+    if legacy.is_file():
+        return legacy
+    return table_dir(folder, create) / f"sift-{profile_id}.csv"
+
+
 def source_folder(file_path: str) -> str:
     path = PureWindowsPath(file_path) if "\\" in file_path else Path(file_path)
     return str(path.parent)
@@ -2067,10 +2132,13 @@ def main(argv=None, *, on_event=None, stop_requested=None, ffmpeg_dir=None, key_
         if not args.input_dir.is_dir():
             parser.error(f"找不到素材文件夹：{args.input_dir}")
         if args.output_csv is None:
-            args.output_csv = args.input_dir / f"sift-{profile['id']}.csv"
+            args.output_csv = default_table(args.input_dir, profile["id"], create=True)
         args.output_csv = args.output_csv.expanduser().resolve()
         if args.output_csv.suffix.lower() != ".csv":
             parser.error("--output-csv 需要 .csv 扩展名")
+        if args.output_csv.parent == table_dir(args.input_dir).resolve():
+            table_dir(args.input_dir, create=True)  # the central subfolder, with its note on where the footage is
+        args.output_csv.parent.mkdir(parents=True, exist_ok=True)
         tools, missing = find_tools(ffmpeg_dir)
         if missing:
             parser.error(f"找不到 {', '.join(missing)}，请安装 FFmpeg 或在界面里指定 FFmpeg 文件夹")

@@ -21,6 +21,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 WORK = Path(tempfile.mkdtemp(prefix="sift-regress-"))
 os.environ["SIFT_HOME"] = str(WORK / "home")
+os.environ["SIFT_TABLES"] = str(WORK / "tables")
 os.environ.pop("FAKE_GEMINI_FAIL", None)
 sys.path[:0] = [str(ROOT), str(HERE)]
 
@@ -137,7 +138,7 @@ check("table library", lib.get("total") == 3 and lib.get("missing") == 0 and lib
 lib_q = post("library", {"output": q["output"]})
 merged = next((r for r in lib_q["rows"] if "snow_walk" in r.get("path", "")), {})
 import sources  # noqa: E402
-borrowed = {r["file_path"]: r for r, _ in sources.merged_items(A / "sift-quick.csv")}
+borrowed = {r["file_path"]: r for r, _ in sources.merged_items(Path(q["output"]))}
 check("quick view borrows the sifted analysis", all(r.get("fingerprint") and r.get("profile") == "general" for r in borrowed.values()) and lib_q["total"] == 3,
       list(borrowed.values())[:1])
 
@@ -170,7 +171,7 @@ check("ask writes a column into the table", done.get("status") == "done" and any
 
 # collections across folders
 post("quick_index", {"input": str(B)})
-libB = post("library", {"output": str(B / "sift-quick.csv")})
+libB = post("library", {"output": str(engine.table_dir(B) / "sift-quick.csv")})
 col = post("collection_save", {"name": "雪景", "ids": ids_named(libB, "snow_ridge")})
 lib = post("library", {"output": str(table)})
 col = post("collection_save", {"name": "雪景", "ids": [snow_id]})
@@ -216,7 +217,7 @@ rl = post("relink", {"output": str(A2 / "sift-general.csv"), "folder": str(A2)})
 lib = post("library", {"output": str(A2 / "sift-general.csv")})
 check("relink fixes paths", rl.get("fixed") == 2 and lib.get("missing") == 0, (rl, lib.get("missing")))
 check("relink keeps the covers", all(r.get("thumb") for r in lib["rows"]), [r.get("thumb") for r in lib["rows"]])
-libQ2 = post("library", {"output": str(A2 / "sift-quick.csv")})
+libQ2 = post("library", {"output": str(engine.table_dir(A2) / "sift-quick.csv")})
 check("relink also fixes the folder's other tables", libQ2.get("missing") == 0, libQ2.get("missing"))
 
 # queue: two folders one after another
@@ -225,8 +226,39 @@ post("start", {"input": str(B), "output": "", "profile": "general", "depth": "li
 st = wait_run()
 time.sleep(1)
 st = wait_run()
-check("queued folder runs after the first", (B / "sift-general.csv").is_file() and (C / "sift-general.csv").is_file(),
-      [p.name for p in B.iterdir()] + [p.name for p in C.iterdir()])
+check("queued folder runs after the first", engine.default_table(B, "general").is_file() and engine.default_table(C, "general").is_file(),
+      [str(p) for p in (WORK / "tables").rglob("*.csv")])
+
+# one place for all tables
+check("new tables go to the central place, one subfolder per footage folder",
+      engine.default_table(B, "general").parent.parent == WORK / "tables" and engine.default_table(B, "general").parent.name.startswith("B-"))
+check("each subfolder says which footage folder it belongs to", engine.folder_of_tables(engine.table_dir(B)) == B.resolve())
+check("no tables written into the footage folder", not list(B.glob("sift-*.csv")), list(B.glob("sift-*.csv")))
+libBt = post("library", {"output": str(engine.default_table(B, "general"))})
+check("library reports the footage folder of a central table", libBt.get("folder") == str(B.resolve()), libBt.get("folder"))
+ftB = post("folder_tables", {"input": str(B)})
+check("folder lists its central tables", {t["profile"] for t in ftB["tables"]} >= {"general", "quick"}, ftB["tables"])
+check("older tables kept inside a footage folder still belong to it", any(t["path"] == str(A2 / "sift-general.csv") for t in post("folder_tables", {"input": str(A2)})["tables"]))
+place = post("tables_place")
+check("table place shown in settings", place.get("path") == str(WORK / "tables"), place)
+os.environ.pop("SIFT_TABLES")
+other = WORK / "elsewhere"
+other.mkdir()
+check("table place can be changed", post("tables_place", {"set": str(other)}).get("path") == str(other))
+check("…and reset", post("tables_place", {"set": ""}).get("custom") is False)
+os.environ["SIFT_TABLES"] = str(WORK / "tables")
+# a renamed footage folder: its central tables follow after relinking
+J = FX / "J"
+for i, color in enumerate(["khaki", "salmon"]):
+    make_video(J / f"j{i}.mp4", color)
+post("start", {"input": str(J), "output": "", "profile": "general", "depth": "lite", "labels": "zh"})
+wait_run()
+old_table = engine.default_table(J, "general")
+J2 = FX / "J-renamed"
+shutil.move(str(J), str(J2))
+rl = post("relink", {"output": str(old_table), "folder": str(J2)})
+check("relink moves central tables to the renamed folder", rl.get("fixed") == 2 and rl.get("table") == str(engine.table_dir(J2) / "sift-general.csv")
+      and engine.folder_of_tables(engine.table_dir(J2)) == J2.resolve(), rl)
 
 # quota: stops early, resumable
 D = FX / "D"
@@ -241,7 +273,7 @@ check("quota pauses the run", st.get("status") == "quota", st.get("status"))
 check("quota stops sending requests", fake_gemini.CALLS["decisions"] - before <= 3, fake_gemini.CALLS["decisions"] - before)
 post("start", {"input": str(D), "output": "", "profile": "general", "depth": "lite", "labels": "zh"})
 st = wait_run()
-_, rows = engine.read_catalog(D / "sift-general.csv")
+_, rows = engine.read_catalog(engine.default_table(D, "general"))
 check("resume after quota sifts everything", st.get("status") == "done" and len(rows) == 5 and not any(r.get("error") for r in rows),
       (st.get("status"), len(rows)))
 
@@ -277,7 +309,7 @@ os.environ["FAKE_GEMINI_SPEECH"] = "1"
 post("start", {"input": str(F), "output": "", "profile": "general", "depth": "standard", "labels": "zh", "whisper": True})
 st = wait_run()
 os.environ.pop("FAKE_GEMINI_SPEECH")
-_, rows = engine.read_catalog(F / "sift-general.csv")
+_, rows = engine.read_catalog(engine.default_table(F, "general"))
 check("transcript comes from the external faster-whisper (works with new PyAV)", rows and rows[0].get("transcript") == "在雪山上散步",
       (st.get("status"), st.get("log", [])[-5:], rows[0].get("transcript") if rows else None))
 
@@ -289,13 +321,13 @@ engine._EXTERNAL_PYTHON.clear()
 (engine.USER_HOME / "whisper.json").unlink()
 post("start", {"input": str(H), "output": "", "profile": "privacy", "depth": "standard", "labels": "zh", "whisper": True})
 wait_run()
-_, rows = engine.read_catalog(H / "sift-privacy.csv")
+_, rows = engine.read_catalog(engine.default_table(H, "privacy"))
 check("without faster-whisper the run still finishes, no transcripts", len(rows) == 3 and not any(r.get("transcript") for r in rows))
 os.environ["SIFT_WHISPER_PYTHON"] = str(stub_python)
 engine._EXTERNAL_PYTHON.clear()
 post("start", {"input": str(H), "output": "", "profile": "privacy", "depth": "standard", "labels": "zh", "whisper": True})
 st = wait_run()
-_, rows = engine.read_catalog(H / "sift-privacy.csv")
+_, rows = engine.read_catalog(engine.default_table(H, "privacy"))
 check("re-run fills in transcripts of clips sifted earlier", len(rows) == 3 and all(r.get("transcript") == "在雪山上散步" for r in rows),
       (st.get("status"), [r.get("transcript") for r in rows], st.get("log", [])[-4:]))
 check("other columns kept when filling in", all(r.get("fingerprint") and r.get("analyzed_at") for r in rows))
@@ -308,7 +340,7 @@ post("start", {"input": str(G), "output": "", "profile": "general", "depth": "st
 st = wait_run()
 for k in ("FAKE_GEMINI_SPEECH", "STUB_WHISPER_BROKEN"):
     os.environ.pop(k)
-_, rows = engine.read_catalog(G / "sift-general.csv")
+_, rows = engine.read_catalog(engine.default_table(G, "general"))
 check("a transcription failure does not fail the clip", st.get("status") == "done" and len(rows) == 4 and not any(r.get("error") for r in rows),
       (st.get("status"), [r.get("error") for r in rows]))
 check("the failure is reported in the run log", any("语音转写出错" in line for line in st.get("log", [])), st.get("log", [])[-6:])

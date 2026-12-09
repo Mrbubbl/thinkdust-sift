@@ -19,10 +19,38 @@ SECONDS_PER_CLIP = {"lite": 6, "standard": 12, "deep": 25}
 
 # ---------------------------------------------------------------- tables of a folder
 def folder_tables(folder: Path) -> list[Path]:
-    if not folder.is_dir():
-        return []
-    return sorted((p for p in folder.glob("sift-*.csv") if not p.name.startswith("._")),
-                  key=lambda p: p.stat().st_mtime, reverse=True)
+    """Result tables of a footage folder, newest first: the ones in the central place and any older ones kept inside
+    the footage folder. Given a central table subfolder, it also finds the footage folder's own tables."""
+    folder = Path(folder)
+    places = [folder]
+    owner = engine.folder_of_tables(folder)
+    if owner is not None:
+        places.append(owner)
+    elif folder.is_dir():
+        own = engine.table_dir(folder)
+        places.append(own)
+        # tables of a folder with the same name that is no longer where it was (drive letter changed, folder moved):
+        # shown here so the clips can be relinked
+        root = engine.tables_root()
+        if root.is_dir():
+            prefix = own.name.rsplit("-", 1)[0]
+            for sub in root.iterdir():
+                if sub != own and sub.is_dir() and sub.name.rsplit("-", 1)[0] == prefix:
+                    gone = engine.folder_of_tables(sub)
+                    if gone is not None and not gone.exists():
+                        places.append(sub)
+    found = {}
+    for place in places:
+        if place.is_dir():
+            for p in place.glob("sift-*.csv"):
+                if not p.name.startswith("._"):
+                    found[str(p.resolve())] = p
+    return sorted(found.values(), key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def quick_path(folder: Path, create: bool = False) -> Path:
+    legacy = Path(folder) / QUICK
+    return legacy if legacy.is_file() else engine.table_dir(folder, create) / QUICK
 
 
 def merged_items(quick_csv: Path) -> list[tuple[dict, Path]]:
@@ -223,23 +251,61 @@ def _relink_one(table: Path, folder: Path, by_name: dict) -> tuple[int, int]:
     return len(missing), fixed
 
 
+def _old_roots(table: Path) -> set[Path]:
+    """Footage folders this table's missing clips used to live in (from their relative paths)."""
+    roots = set()
+    owner = engine.folder_of_tables(table.parent)
+    if owner is not None and not owner.exists():
+        roots.add(owner)
+    try:
+        rows = engine.read_catalog(table)[1]
+    except Exception:
+        return roots
+    for row in rows:
+        file_path, rel = Path(row["file_path"]), row.get("rel_path")
+        if rel and not file_path.is_file():
+            parts = Path(rel).parts
+            if len(file_path.parts) > len(parts) and file_path.parts[-len(parts):] == parts:
+                roots.add(Path(*file_path.parts[:-len(parts)]))
+    return roots
+
+
 def relink(table: Path, folder: Path) -> dict:
     """Point rows whose file is gone at the same clip under `folder` (matched by relative path or name, checked by
-    fingerprint). Every Sift table next to `table` is fixed too, with its preview pictures."""
+    fingerprint). Every other Sift table of the old folder is fixed too, with its preview pictures, and the old
+    folder's subfolder in the central table place is handed over to the new folder."""
     if table_busy(table):
         raise ValueError("busy_csv")
     by_name: dict[str, list[Path]] = {}
     for video in engine.scan_videos(folder, lambda exc: None):
         by_name.setdefault(video.name.casefold(), []).append(video)
+    roots = _old_roots(table)
     missing, fixed = _relink_one(table, folder, by_name)
+    siblings = {str(p.resolve()): p for p in folder_tables(table.parent)}
+    for root in roots:
+        siblings.update({str(p.resolve()): p for p in folder_tables(engine.table_dir(root))})
     others = 0
-    for sibling in folder_tables(table.parent):
+    for sibling in siblings.values():
         if sibling.resolve() != table.resolve() and not table_busy(sibling):
             try:
                 others += _relink_one(sibling, folder, by_name)[1]
             except Exception:
                 continue
-    return {"missing": missing, "fixed": fixed, "other_tables_fixed": others}
+    result = {"missing": missing, "fixed": fixed, "other_tables_fixed": others}
+    new_dir = engine.table_dir(folder)
+    for root in roots:
+        old_dir = engine.table_dir(root)
+        if root.exists() or not old_dir.is_dir() or new_dir.exists():
+            continue
+        try:
+            old_dir.rename(new_dir)
+            (new_dir / engine.SOURCE_NOTE).unlink(missing_ok=True)
+            engine.table_dir(folder, create=True)  # writes the note for the new place
+            if table.parent.resolve() == old_dir.resolve():
+                result["table"] = str(new_dir / table.name)
+        except OSError:
+            pass
+    return result
 
 
 # ---------------------------------------------------------------- estimates

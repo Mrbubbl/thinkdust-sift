@@ -94,6 +94,10 @@ const W = {
   agentTest: ['测试连接', 'Test connection'], agentTestOk: ['可以用：Agent 能调用 {n} 个功能。', 'Works: agents can use {n} tools.'], agentTestBad: ['没连上：', 'Failed: '],
   shortcuts: ['快捷键：← → 切换 · 空格 播放 · X 选中 · B 加入选集 · Esc 关闭', 'Keys: ← → move · Space play · X select · B add to collection · Esc close'],
   collectionTitle: ['选集：{name}', 'Collection: {name}'], projectTitle: ['项目：{name}', 'Project: {name}'],
+  tablesTitle: ['结果表格存放位置', 'Where result tables are kept'],
+  tablesHint: ['所有结果表格都放在这里，每个素材文件夹一个子文件夹，里面的「来源文件夹.txt」写着对应哪个素材文件夹。以前放在素材文件夹里的表格照样能打开、接着跑。', 'Every result table is kept here, one subfolder per footage folder; its 来源文件夹.txt names the footage folder. Tables kept inside footage folders by older versions still open and resume.'],
+  tablesOpen: ['打开这个位置', 'Open this place'], tablesChange: ['换一个位置…', 'Choose another place…'], tablesReset: ['恢复默认位置', 'Use the default place'],
+  footageIn: ['素材文件夹', 'Footage folder'], tableIn: ['表格', 'Table'], showTable: ['打开表格所在位置', 'Show table location'],
   thisFolder: ['这个文件夹：', 'This folder:'], allVideos: ['全部视频', 'All videos'],
   recentLabel: ['最近：', 'Recent:'], busyFolder: ['正在筛选，等这次结束再换文件夹。', 'Sifting is running; switch folders when it finishes.'],
   newFolder: ['这个文件夹还没筛选过。可以直接用一句话 AI 找，或者在左边开始筛选。', 'This folder has not been sifted yet. Search it with AI right away, or start sifting on the left.'],
@@ -201,8 +205,18 @@ function renderKeyUI() {
   const fs = $('ffState'); fs.className = 'set-state ' + (h.ffmpeg ? 'ok' : 'bad'); fs.textContent = h.ffmpeg ? t('stOk') : t('stMissing');
   $('ffPath').textContent = h.ffmpeg ? (h.ffmpeg_path || '') : t('ffMissing').replace(/<[^>]+>/g, '');
 }
+async function renderTablesPlace(data) {
+  const r = data || await api('tables_place', {});
+  $('tablesPlace').textContent = r.path; $('tablesReset').hidden = !r.custom;
+}
+$('tablesOpen').onclick = guard(async () => renderTablesPlace(await api('tables_place', { open: true })));
+$('tablesChange').onclick = guard(async () => {
+  const { path } = await api('pick', { kind: 'input' }); if (!path) return;
+  await renderTablesPlace(await api('tables_place', { set: path })); if (S.input) await suggestCsv();
+});
+$('tablesReset').onclick = guard(async () => { await renderTablesPlace(await api('tables_place', { set: '' })); if (S.input) await suggestCsv(); });
 function openSettings(why) {
-  $('setWhy').hidden = !why; $('setWhy').textContent = why || ''; $('keyResult').hidden = true; renderKeyUI();
+  $('setWhy').hidden = !why; $('setWhy').textContent = why || ''; $('keyResult').hidden = true; renderKeyUI(); renderTablesPlace().catch(() => { });
   if (!$('settings').open) $('settings').showModal();
   if (!S.health.key) $('keyInput').focus();
 }
@@ -307,6 +321,7 @@ async function renderFolderInfo() {
 async function loadFolder() {
   S.folder = S.input ? await api('folder_tables', { input: S.input }).catch(() => null) : null;
 }
+const samePath = (a, b) => !!a && !!b && a.replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase() === b.replace(/[\\/]+$/, '').replace(/\\/g, '/').toLowerCase();
 function pickDefaultTable() {
   // a scenario table that covers the whole folder; otherwise "All videos", so no clip is hidden
   const tables = S.folder?.tables || [], videos = S.folder?.videos || 0;
@@ -533,8 +548,17 @@ function scoreDots(score) {
   return el('span', { class: 'dots', title: score.toFixed(1), 'aria-label': `${score.toFixed(1)} / 5` }, [1, 2, 3, 4, 5].map(i => el('i', { class: i <= n ? 'on' : '' })));
 }
 function thumbUrl(r) { return `thumb?id=${r.id}&csv=${encodeURIComponent(S.lib.csv)}`; }
+function renderWhere() {
+  const box = $('libWhere'), lib = S.lib;
+  if (!lib || lib.collection || lib.project || !lib.folder) { box.replaceChildren(); return; }
+  box.replaceChildren(
+    el('span', {}, t('footageIn') + (lang === 'zh' ? '：' : ': '), el('b', { text: lib.folder })),
+    el('span', { title: lib.csv }, t('tableIn') + (lang === 'zh' ? '：' : ': '), el('b', { text: lib.csv.split(/[\\/]/).slice(-2).join(lib.csv.includes('\\') ? '\\' : '/') })),
+    el('button', { class: 'linkish', type: 'button', text: t('showTable'), onclick: guard(() => api('reveal_table', { output: lib.csv })) }));
+}
 function renderLibrary() {
   const lib = S.lib;
+  renderWhere();
   $('libCount').textContent = lib ? lib.total : '';
   const review = lib?.counts?.review || 0;
   $('startReview').textContent = review ? `${t('startReview')} (${review})` : t('noReview');
@@ -786,7 +810,7 @@ async function runSmart(q) {
   if (!S.health.key) { openSettings(t('needKeySearch')); return; }
   q = (q ?? $('query').value).trim(); if (!q) return;
   $('query').value = q;
-  const libInFolder = S.lib && S.input && S.lib.csv.startsWith(S.input.replace(/[\\/]+$/, ''));
+  const libInFolder = S.lib && S.input && samePath(S.lib.folder, S.input);
   if (S.input && !S.folder) await loadFolder();
   const partial = S.folder && S.lib && S.lib.total < S.folder.videos;
   if (!S.source && S.input && (!S.lib || !S.lib.total || !libInFolder || partial)) {
@@ -847,7 +871,7 @@ function renderNotice() {
   if (lib?.missing) parts.push(el('span', { class: 'grow', text: fill('missingFiles', { n: lib.missing }) }),
     el('button', { class: 'btn', type: 'button', text: t('relink'), onclick: guard(async () => {
       const { path } = await api('pick', { kind: 'input' }); if (!path) return;
-      const r = await api('relink', { output: lib.csv, folder: path }); toast(fill('relinked', r)); await loadLibrary(); }) }));
+      const r = await api('relink', { output: lib.csv, folder: path }); toast(fill('relinked', r)); if (r.table) S.libCsv = r.table; await loadLibrary(); }) }));
   else if (lib?.busy) parts.push(el('span', { class: 'grow', text: t('tableBusy') }));
   box.hidden = !parts.length; box.replaceChildren(...parts);
 }
@@ -960,7 +984,7 @@ const wanted = new URLSearchParams(location.search);
 if (wanted.get('folder')) { S.input = wanted.get('folder'); await suggestCsv(); }
 if (wanted.get('csv')) S.libCsv = wanted.get('csv');
 if (wanted.get('collection')) S.source = { kind: 'collection', id: wanted.get('collection') };
-if (S.input && !wanted.get('csv') && !wanted.get('collection')) { await loadFolder(); if (!S.libCsv || !S.libCsv.startsWith(S.input.replace(/[\\/]+$/, ''))) S.libCsv = pickDefaultTable() || S.libCsv; }
+if (S.input && !wanted.get('csv') && !wanted.get('collection')) { await loadFolder(); if (!S.libCsv || !(S.folder?.tables || []).some(x => samePath(x.path, S.libCsv))) S.libCsv = pickDefaultTable() || S.libCsv; }
 try { if (S.libCsv || S.output || S.source) { await loadLibrary(); if (wanted.get('q')) { $('query').value = wanted.get('q'); S.query = wanted.get('q'); await loadLibrary(); } $('query').focus(); } else { renderLibrary(); } }
 catch { S.lib = null; renderLibrary(); }
 renderQueue(); renderFolderInfo();

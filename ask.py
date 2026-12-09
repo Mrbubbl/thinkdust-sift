@@ -209,7 +209,8 @@ def _float(value):
 
 def quick_index(folder: Path) -> Path:
     """Make (or refresh) a light table listing every video in a folder, so it can be searched before sifting."""
-    target = folder / "sift-quick.csv"
+    import sources
+    target = sources.quick_path(folder, create=True)
     columns = ["file_path", "file_name", "source_folder", "profile", "file_size_mb", "shoot_date"]
     known = set()
     rows = []
