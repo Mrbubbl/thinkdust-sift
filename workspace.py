@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import sift as engine
 import ask as asker
+import sources
 
 ASSETS = engine.HERE / "ui"
 STATIC = {
@@ -54,6 +55,9 @@ class Workspace:
         self.ask_state = {"status": "idle"}
         self.ask_cancel = threading.Event()
         self.search_cache = {}
+        self.library_tables = {}
+        self.quota = False
+        self.queue = []
 
     # -- engine events
     def event(self, kind, data):
@@ -64,6 +68,8 @@ class Workspace:
                 self.files[data["path"]] = data
             elif kind == "error":
                 self.errors.append(data)
+            elif kind == "quota":
+                self.quota = True
             elif kind == "item_done":
                 self.files.pop(data.get("path"), None)
                 self.done.append({"name": data.get("name"), "flags": data.get("clip_flags", ""),
@@ -75,6 +81,7 @@ class Workspace:
     def snapshot(self):
         with self.lock:
             return dict(status=self.status, running=self.running, counts=dict(self.counts), job=self.job,
+                        queue=list(self.queue), quota=self.quota,
                         files=list(self.files.values()), done=list(self.done), errors=list(self.errors)[-20:],
                         log=list(self.log), elapsed=(time.monotonic() - self.started) if self.started else 0)
 
@@ -99,7 +106,9 @@ class Workspace:
                 args.append("--batch-note=" + data["batch_note"])
             if data.get("whisper"):
                 args.append("--whisper")
-            self.running, self.status = True, "running"
+            if data.get("output", "").strip() and Path(data["output"]).is_file() and sources.table_busy(Path(data["output"])):
+                raise ValueError("busy_csv")
+            self.running, self.status, self.quota = True, "running", False
             self.cancel.clear()
             self.counts.clear(); self.files.clear(); self.done.clear(); self.errors.clear(); self.log.clear()
             self.job = {"profile": data["profile"], "input": data["input"], "output": data.get("output", ""),
@@ -119,17 +128,45 @@ class Workspace:
                 with self.lock:
                     self.running = False
                     self.files.clear()
-                    self.status = {0: "done", 130: "stopped"}.get(code, "error")
+                    self.status = "quota" if self.quota else {0: "done", 130: "stopped"}.get(code, "error")
+                    following = self.queue.pop(0) if self.queue and self.status in ("done", "error") else None
+            if following:  # queued folders run one after another with the same settings
+                try:
+                    self.start({**data, "input": following, "output": ""})
+                except Exception as exc:
+                    self.event("log", {"message": f"{type(exc).__name__}: {exc}"})
 
         threading.Thread(target=run, daemon=True, name="sift-run").start()
 
     # -- library
-    def library(self, data):
+    def library_items(self, data):
+        """(path_for_cache, items[(row, table)], single_profile_id or None, title_hint)"""
+        if data.get("collection"):
+            item, items = sources.collection_items(data["collection"])
+            return sources.collection_dir() / f"{item['id']}.csv", items, None, {"collection": item}
+        if data.get("project"):
+            project = next((p for p in sources.projects() if p["id"] == data["project"]), None)
+            if project is None:
+                raise ValueError("project_missing")
+            items = []
+            for folder in project["folders"]:
+                folder = Path(folder)
+                if folder.is_dir():
+                    items += sources.merged_items(asker.quick_index(folder))
+            target = engine.USER_HOME / "projects" / f"{project['id']}.csv"
+            return target, items, None, {"project": project}
         path = csv_path(data.get("output"))
-        columns, rows = engine.read_catalog(path)
-        profiles = engine.load_profiles()
+        if path.name == sources.QUICK:
+            return path, sources.merged_items(path), None, {"all": True}
+        _, rows = engine.read_catalog(path)
         pid = next((r.get("profile") for r in rows if r.get("profile")), None)
+        return path, [(r, path) for r in rows], pid, {}
+
+    def library(self, data):
+        path, items, pid, hint = self.library_items(data)
+        profiles = engine.load_profiles()
         profile = profiles.get(pid)
+        rows = [r for r, _ in items]
         lang = engine.detect_label_lang(profile, rows) if profile else "zh"
         self.catalog_profile[str(path)] = (pid, lang)
         query = (data.get("query") or "").casefold().split()
@@ -140,10 +177,15 @@ class Workspace:
         only = data.get("only")
         order = {p: i for i, p in enumerate(only)} if isinstance(only, list) else None
         if order is not None:
-            rows = sorted((r for r in rows if item_id(r["file_path"]) in order), key=lambda r: order[item_id(r["file_path"])])
-        for row in rows:
-            view = describe_row(profile, row, lang, path)
+            items = sorted((it for it in items if item_id(it[0]["file_path"]) in order), key=lambda it: order[item_id(it[0]["file_path"])])
+        missing = 0
+        for row, table in items:
+            row_profile = profile or profiles.get(row.get("profile"))
+            view = describe_row(row_profile, row, lang, table)
+            view["table"] = str(table)
             media[view["id"]] = Path(row["file_path"])
+            if not Path(row["file_path"]).is_file():
+                missing += 1
             for key in view["groups"]:
                 counts[key] += 1
             counts["all"] += 1
@@ -156,12 +198,20 @@ class Workspace:
                 out.append(view)
         with self.lock:
             self.allowed_media = media
+            self.library_tables = {item_id(r["file_path"]): t for r, t in items}
         meta = None
         if profile:
             meta = {"id": profile["id"], "name": profile["name"], "timeline": bool(profile["timeline_seconds"]),
                     "questions": [question_meta(q) for q in profile["questions"]], "lang": lang}
-        return {"rows": out, "counts": counts, "profile": meta, "total": len(rows), "shown": len(out),
-                "csv": str(path)}
+        result = {"rows": out, "counts": counts, "profile": meta, "total": len(items), "shown": len(out),
+                  "csv": str(path), "missing": missing, "busy": path.is_file() and sources.table_busy(path)}
+        if hint.get("collection"):
+            result["collection"] = {"id": hint["collection"]["id"], "name": hint["collection"]["name"]}
+        if hint.get("all"):
+            result["all"] = True
+        if hint.get("project"):
+            result["project"] = {"id": hint["project"]["id"], "name": hint["project"]["name"], "folders": hint["project"]["folders"]}
+        return result
 
     def media_path(self, item_id: str) -> Path:
         with self.lock:
@@ -169,6 +219,31 @@ class Workspace:
         if path is None or not path.is_file():
             raise FileNotFoundError(item_id)
         return path
+
+
+def selected_rows(ws, data, wanted):
+    """Rows of the current view (table, folder, collection or project) whose file is in `wanted`."""
+    _, items, _, _ = ws.library_items(data)
+    rows = [r for r, _ in items if str(Path(r["file_path"])) in wanted]
+    columns = []
+    for row in rows:
+        for key in row:
+            if key not in columns:
+                columns.append(key)
+    return rows, columns or ["file_path"]
+
+
+def data_table_path(ws, data, rows, columns) -> Path:
+    """A real table on disk for exporters: the open table itself, or a copy for virtual views."""
+    if data.get("output") and not data.get("collection") and not data.get("project"):
+        path = csv_path(data["output"])
+        if path.name != sources.QUICK:
+            return path
+    name = (data.get("collection") or data.get("project") or "folder")
+    target = engine.USER_HOME / "exports" / f"sift-{name}.csv"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    engine.write_catalog(target, columns, rows)
+    return target
 
 
 def csv_path(value) -> Path:
@@ -504,7 +579,7 @@ def main(argv=None):
                 if name == "state":
                     return self.send(ws.snapshot())
                 if name == "config":
-                    return self.send(ws.options)
+                    return self.send({**ws.options, "version": engine.__version__})
                 if name == "profiles":
                     return self.send(profiles_payload())
                 if name == "health":
@@ -513,7 +588,10 @@ def main(argv=None):
                     item = query.get("id", [""])[0]
                     path = ws.media_path(item)
                     if name == "thumb":
-                        csv_file = csv_path(query.get("csv", [""])[0])
+                        with ws.lock:
+                            csv_file = getattr(ws, "library_tables", {}).get(item)
+                        if csv_file is None:
+                            csv_file = csv_path(query.get("csv", [""])[0])
                         thumb = engine.thumb_path(csv_file, str(path))
                         index = query.get("frame", ["1"])[0]
                         if index not in ("0", "1", "2"):
@@ -572,6 +650,9 @@ def main(argv=None):
                 elif action == "agents":
                     import agents
                     result = {"agents": agents.status(self_command())}
+                elif action == "agent_test":
+                    import agents
+                    result.update(agents.test(self_command()))
                 elif action == "agent_install":
                     import agents
                     result = agents.install(data["id"], self_command())
@@ -602,13 +683,13 @@ def main(argv=None):
                     edits = {id_to_path[i]: v for i, v in data["edits"].items() if i in id_to_path}
                     result["changed"] = engine.apply_review(path, profile, edits, lang)
                 elif action == "smart_search":
-                    path = csv_path(data["output"])
                     query = (data.get("query") or "").strip()
                     if not query:
                         raise ValueError("question_missing")
                     if ws.ask_state.get("status") == "running":
                         raise ValueError("busy")
-                    stamp = (str(path), path.stat().st_mtime, query)
+                    path, items, pid, _ = ws.library_items(data)
+                    stamp = (str(path), path.stat().st_mtime if path.is_file() else len(items), query)
                     if stamp in ws.search_cache:
                         ws.ask_state = {"status": "done", "kind": "search", "question": query,
                                         "matches": ws.search_cache[stamp], "done": 1, "total": 1}
@@ -616,31 +697,28 @@ def main(argv=None):
                     else:
                         key = asker.api_key(data.get("key"))
                         tools, _ = engine.find_tools(data.get("ffmpeg") or None)
-                        _, rows = engine.read_catalog(path)
-                        if path.name == "sift-quick.csv":  # whole folder: borrow what other tables already know
-                            known = {}
-                            for other in path.parent.glob("sift-*.csv"):
-                                if other.name in (path.name,) or other.name.startswith("._"):
-                                    continue
-                                try:
-                                    for r in engine.read_catalog(other)[1]:
-                                        known.setdefault(r["file_path"], {}).update({k: v for k, v in r.items() if v})
-                                except Exception:
-                                    continue
-                            rows = [{**r, **known.get(r["file_path"], {})} for r in rows]
-                        pid, lang = ws.catalog_profile.get(str(path), (None, "zh"))
+                        _, lang = ws.catalog_profile.get(str(path), (None, "zh"))
                         ws.ask_cancel.clear()
                         ws.ask_state = {"status": "running", "kind": "search", "question": query, "done": 0,
-                                        "total": max(1, len(rows))}
+                                        "total": max(1, len(items)), "phase": "index"}
 
                         def progress(done, total):
                             ws.ask_state.update(done=done, total=total)
 
                         def search_work():
                             try:
-                                found = asyncio.run(asker.smart_search(
-                                    rows, query, lang, key, progress, csv_file=path, ffmpeg=tools.get("ffmpeg"),
-                                    stop=ws.ask_cancel.is_set))
+                                try:
+                                    found = asyncio.run(asker.indexed_search(
+                                        str(path), items, query, lang, key, tools.get("ffmpeg"), progress, ws.ask_cancel.is_set))
+                                    ws.ask_state["engine"] = "index"
+                                except Exception as exc:  # no access to the embedding model: look at every clip instead
+                                    if engine.status_of(exc) not in (400, 401, 403, 404):
+                                        raise
+                                    ws.ask_state.update(phase="scan", done=0, engine="scan")
+                                    rows = [r for r, _ in items]
+                                    found = asyncio.run(asker.smart_search(
+                                        rows, query, lang, key, progress, csv_for={r["file_path"]: t for r, t in items},
+                                        ffmpeg=tools.get("ffmpeg"), stop=ws.ask_cancel.is_set))
                                 ranked = [[item_id(p), round(v, 3)] for p, v in sorted(found.items(), key=lambda kv: -kv[1])]
                                 if not ws.ask_cancel.is_set():
                                     ws.search_cache = {stamp: ranked}
@@ -651,34 +729,60 @@ def main(argv=None):
 
                         threading.Thread(target=search_work, daemon=True, name="sift-search").start()
                         result.update(ws.ask_state)
+                elif action == "estimate":
+                    folder = Path(str(data.get("input") or "")).expanduser()
+                    table = Path(data["output"]) if data.get("output") else None
+                    result.update(sources.estimate(folder, table, data.get("depth") or "standard"))
+                elif action == "relink":
+                    result.update(sources.relink(csv_path(data["output"]), Path(str(data.get("folder") or "")).expanduser()))
+                elif action == "collections":
+                    result["collections"] = [{"id": c["id"], "name": c["name"], "count": len(c["items"])} for c in sources.collections()]
+                elif action == "collection_save":
+                    with ws.lock:
+                        paths = [str(ws.allowed_media[i]) for i in data.get("ids", []) if i in ws.allowed_media]
+                        drop = [str(ws.allowed_media[i]) for i in data.get("remove_ids", []) if i in ws.allowed_media]
+                    item = sources.collection_save(data.get("id"), data.get("name"), paths, drop)
+                    result.update(id=item["id"], name=item["name"], count=len(item["items"]))
+                elif action == "collection_delete":
+                    sources.collection_delete(data["id"])
+                elif action == "projects":
+                    result["projects"] = sources.projects()
+                elif action == "project_save":
+                    item = sources.project_save(data.get("id"), data.get("name") or "", data.get("folders") or [])
+                    result.update(item)
+                elif action == "project_delete":
+                    sources.project_delete(data["id"])
+                elif action == "queue_set":
+                    with ws.lock:
+                        ws.queue = [f for f in data.get("folders", []) if Path(f).is_dir()]
+                    result["queue"] = ws.queue
                 elif action == "make_covers":
-                    path = csv_path(data["output"])
+                    _, items, _, _ = ws.library_items(data)
                     tools, _ = engine.find_tools(data.get("ffmpeg") or None)
-                    if tools.get("ffmpeg") and not getattr(ws, "covers_busy", False):
-                        _, rows = engine.read_catalog(path)
-                        todo = [r for r in rows if not engine.thumb_path(path, r["file_path"]).is_file()]
-                        result["todo"] = len(todo)
-                        if todo:
-                            ws.covers_busy = True
+                    todo = [(r, t) for r, t in items if not engine.thumb_path(t, r["file_path"]).is_file()]
+                    result["todo"] = len(todo)
+                    if todo and tools.get("ffmpeg") and not getattr(ws, "covers_busy", False):
+                        ws.covers_busy = True
 
-                            def covers_work():
-                                async def go():
-                                    slots = asyncio.Semaphore(4)
-                                    await asyncio.gather(*(asker.ensure_cover(path, r["file_path"], tools["ffmpeg"],
-                                                                              asker._float(r.get("duration_sec")), slots) for r in todo))
-                                try:
-                                    asyncio.run(go())
-                                finally:
-                                    ws.covers_busy = False
+                        def covers_work():
+                            async def go():
+                                slots = asyncio.Semaphore(4)
+                                await asyncio.gather(*(asker.ensure_cover(t, r["file_path"], tools["ffmpeg"],
+                                                                          asker._float(r.get("duration_sec")), slots) for r, t in todo))
+                            try:
+                                asyncio.run(go())
+                            finally:
+                                ws.covers_busy = False
 
-                            threading.Thread(target=covers_work, daemon=True, name="sift-covers").start()
+                        threading.Thread(target=covers_work, daemon=True, name="sift-covers").start()
                 elif action == "quick_index":
                     folder = Path(str(data.get("input") or "")).expanduser()
                     if not folder.is_dir():
                         raise ValueError("folder_missing")
                     result["output"] = str(asker.quick_index(folder.resolve()))
                 elif action == "ask_start":
-                    path = csv_path(data["output"])
+                    path, view_items, _, _ = ws.library_items(data)
+                    writable = path.is_file() and not data.get("collection") and not data.get("project")
                     question = (data.get("question") or "").strip()
                     if not question:
                         raise ValueError("question_missing")
@@ -690,8 +794,9 @@ def main(argv=None):
                     key = asker.api_key(data.get("key"))
                     with ws.lock:
                         wanted = [str(ws.allowed_media[i]) for i in data["ids"] if i in ws.allowed_media]
-                    _, rows = engine.read_catalog(path)
-                    by_path = {str(Path(r["file_path"])): r for r in rows}
+                    if writable and sources.table_busy(path):
+                        raise ValueError("busy_csv")
+                    by_path = {str(Path(r["file_path"])): r for r, _ in view_items}
                     items = [{"path": by_path[w]["file_path"], "duration": safe_float(by_path[w].get("duration_sec"))}
                              for w in wanted if w in by_path]
                     if not items:
@@ -707,7 +812,12 @@ def main(argv=None):
                         try:
                             res = asyncio.run(asker.ask_videos(items, question, lang, key, tools, progress,
                                                                ws.ask_cancel.is_set))
-                            column, yes, errors = asker.write_answers(path, question, lang, res)
+                            if writable:
+                                column, yes, errors = asker.write_answers(path, question, lang, res)
+                            else:
+                                column = asker.ask_column(question, lang)
+                                yes = sum(1 for v in res.values() if isinstance(v, float) and v >= 0.5)
+                                errors = sum(1 for v in res.values() if not isinstance(v, float))
                             ranked = sorted(((item_id(p), v) for p, v in res.items() if isinstance(v, float) and v >= 0.5),
                                             key=lambda kv: -kv[1])
                             ws.ask_state.update(status="stopped" if ws.ask_cancel.is_set() else "done", column=column,
@@ -723,6 +833,8 @@ def main(argv=None):
                     ws.ask_cancel.set()
                 elif action == "remove":
                     path = csv_path(data["output"])
+                    if sources.table_busy(path):
+                        raise ValueError("busy_csv")
                     if ws.running and Path(ws.job.get("output") or "").resolve() == path:
                         raise ValueError("busy_csv")
                     with ws.lock:
@@ -748,21 +860,19 @@ def main(argv=None):
                         copied += 1
                     result["copied"] = copied
                 elif action == "export":
-                    path = csv_path(data["output"])
                     target = Path(data["target"]).expanduser()
-                    wanted = {str(ws.media_path(i)) for i in data["ids"]}
-                    columns, rows = engine.read_catalog(path)
+                    wanted = {str(Path(p)) for p in (ws.allowed_media.get(i) for i in data["ids"]) if p}
+                    rows, columns = selected_rows(ws, data, wanted)
                     with target.open("w", encoding="utf-8-sig", newline="") as stream:
-                        writer = csv.DictWriter(stream, columns, quoting=csv.QUOTE_ALL)
+                        writer = csv.DictWriter(stream, columns, quoting=csv.QUOTE_ALL, extrasaction="ignore")
                         writer.writeheader()
-                        writer.writerows(r for r in rows if str(Path(r["file_path"])) in wanted)
-                    result["exported"] = len(wanted)
+                        writer.writerows(rows)
+                    result["exported"] = len(rows)
                 elif action == "nle":
                     import export_nle
-                    path = csv_path(data["output"])
-                    wanted = {str(ws.media_path(i)) for i in data["ids"]}
-                    _, rows = engine.read_catalog(path)
-                    rows = [r for r in rows if str(Path(r["file_path"])) in wanted]
+                    wanted = {str(Path(p)) for p in (ws.allowed_media.get(i) for i in data["ids"]) if p}
+                    rows, columns = selected_rows(ws, data, wanted)
+                    path = data_table_path(ws, data, rows, columns)
                     target = export_nle.export(path, data["format"], None, rows)
                     result["path"] = str(target)
                     open_path(target, reveal=True)

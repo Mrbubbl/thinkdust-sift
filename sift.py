@@ -1411,6 +1411,7 @@ class Stats:
     review: int = 0
     duplicates: int = 0
     errors: int = 0
+    quota: int = 0
 
 
 async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: str, on_event=None) -> int:
@@ -1450,6 +1451,8 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
 
     def log_error(path: Path, exc: Exception, stage: str):
         stats.errors += 1
+        if status_of(exc) == 429:
+            stats.quota += 1
         message = scrub(f"{type(exc).__name__}: {exc}")
         short = friendly(exc)
         record = {"time": datetime.now().astimezone().isoformat(), "file_path": str(path),
@@ -1508,6 +1511,11 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
         emit("scan", scanned=0, existing=0)
         for video in scan_videos(args.input_dir, lambda exc: log_error(Path(exc.filename or args.input_dir), exc, "scan"),
                                  profile["exclude_folders"]):
+            if stats.quota >= 2:  # the daily free quota is gone: stop asking, the table resumes next time
+                notice("今天的免费额度看起来已经用完，已暂停。明天用同一个表格继续，会从断点接着跑。" if lang == "zh" else
+                       "Today's free quota seems used up; paused. Continue tomorrow with the same table to resume.")
+                emit("quota", errors=stats.errors)
+                break
             stats.scanned += 1
             if on_event and stats.scanned % 50 == 0:
                 emit("scan", scanned=stats.scanned, existing=stats.existing)
@@ -1653,6 +1661,8 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
         async def worker(video, fp, duplicate_of):
             nonlocal processed
             row = None
+            if stats.quota >= 2:  # quota gone while this clip waited: leave it for the next run
+                return
             try:
                 row = await process(video, fp, duplicate_of)
             except asyncio.CancelledError:
@@ -1687,7 +1697,8 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-
+    if stats.quota >= 2 or (stats.quota and not stats.added):
+        emit("quota", errors=stats.errors)
 
     notice(f"完成：新增 {stats.added}，跳过 {stats.existing}，需要注意 {stats.flagged}，"
            f"待复核 {stats.review}，出错 {stats.errors}" if lang == "zh" else

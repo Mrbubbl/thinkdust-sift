@@ -12,7 +12,7 @@
   <a class="lockup" href="https://thinkdustai.com" target="_blank" rel="noopener" aria-label="ThinkDust">
     <img src="mark.svg" alt="" width="28" height="28"><span class="word">thinkdust</span>
   </a>
-  <div class="product"><b>Sift</b><span data-t="tagline"></span></div>
+  <div class="product"><b>Sift</b><span data-t="tagline"></span><small class="ver" id="ver"></small></div>
   <nav class="views" role="tablist">
     <button role="tab" id="tab-run" aria-selected="false" data-view="run" hidden><span data-t="viewRun"></span></button>
     <button role="tab" id="tab-lib" aria-selected="true" data-view="lib"><span data-t="viewFind"></span><span class="count" id="libCount"></span></button>
@@ -43,6 +43,8 @@
         <label class="field-label" data-t="footage"></label>
         <div class="path"><span class="value empty" id="input"></span><button class="btn" type="button" data-pick="input" data-t="chooseFolder"></button></div>
         <div class="recent" id="recentFolders"></div>
+        <p class="hint" id="folderInfo"></p>
+        <div class="recent" id="queueBox"></div>
         <label class="field-label" data-t="csv"></label>
         <div class="path"><span class="value empty" id="output"></span><button class="btn ghost" type="button" data-pick="output" data-t="change"></button></div>
         <p class="hint" id="csvHint"></p>
@@ -109,6 +111,7 @@
         <div class="lib-sub" id="libSub"></div>
       </div>
       <button class="runpill" type="button" id="runPill" hidden></button>
+      <button class="btn" type="button" id="openBins" data-t="bins"></button>
       <button class="btn" type="button" data-pick="catalog" data-t="openCsv"></button>
       <button class="btn primary" type="button" id="startReview"></button>
     </div>
@@ -121,11 +124,14 @@
     <div class="examples" id="examples"></div>
     <div class="filters" id="filters"></div>
     <div class="smartbar" id="smartBar" hidden></div>
+    <div class="notice" id="libNotice" hidden></div>
     <div class="lib" id="lib">
       <div>
         <div class="cards" id="cards"></div>
         <div class="toolbar" id="libToolbar">
           <span class="grow" id="shownCount"></span>
+          <button class="btn ghost" type="button" id="selAll" data-t="selAll"></button>
+          <button class="btn ghost" type="button" id="toBin" data-t="toBin"></button>
           <button class="btn ghost" type="button" id="copyOut" data-t="copyOut"></button>
           <button class="btn ghost" type="button" id="exportOut" data-t="exportOut"></button>
           <button class="btn ghost" type="button" id="toResolve" data-t="toResolve"></button>
@@ -143,6 +149,7 @@
   <!-- AGENTS -->
   <section id="view-agents" hidden>
     <div class="lib-head"><div class="grow"><h1 class="lib-title" data-t="agentsTitle"></h1><div class="lib-sub" data-t="agentsSub"></div></div></div>
+    <div class="agent-test"><button class="btn" type="button" id="agentTest" data-t="agentTest"></button><span id="agentTestOut"></span></div>
     <div class="agents" id="agents"></div>
     <div class="agent-tips">
       <h3 data-t="agentTryTitle"></h3>
@@ -173,6 +180,13 @@
 
 <footer><span>Sift · <a href="https://thinkdustai.com" target="_blank" rel="noopener">ThinkDust AI</a></span><span id="version"></span><span data-t="poweredBy"></span></footer>
 
+<dialog id="bins" class="settings" aria-labelledby="binsTitle">
+  <div class="set-head"><h3 id="binsTitle" data-t="bins"></h3><button class="btn ghost" type="button" id="binsClose" aria-label="close">×</button></div>
+  <section class="set-block"><h4 data-t="binsCollections"></h4><p class="hint" data-t="binsCollectionsHint"></p><div class="binlist" id="binList"></div></section>
+  <section class="set-block"><h4 data-t="binsProjects"></h4><p class="hint" data-t="binsProjectsHint"></p><div class="binlist" id="projList"></div>
+    <div class="projnew"><input class="text" id="projName" type="text" autocomplete="off"><button class="btn" type="button" id="projCreate" data-t="projCreate"></button></div>
+    <div class="recent" id="projFolders"></div></section>
+</dialog>
 <dialog id="settings" class="settings" aria-labelledby="setTitle">
   <div class="set-head"><h3 id="setTitle" data-t="settings"></h3><button class="btn ghost" type="button" id="setClose" aria-label="close">×</button></div>
   <p class="set-why" id="setWhy" hidden></p>
@@ -189,6 +203,11 @@
     <p class="hint" data-t="keyQuota"></p>
     <p class="hint" id="keyPrivacy"></p>
     <div><button class="btn ghost" type="button" id="removeKey" data-t="removeKey"></button></div>
+  </section>
+  <section class="set-block">
+    <h4 data-t="versionTitle"></h4>
+    <p class="hint" id="verLine"></p>
+    <div><button class="btn" type="button" id="checkUpdate" data-t="checkUpdate"></button></div>
   </section>
   <section class="set-block">
     <h4>FFmpeg <span class="set-state" id="ffState"></span></h4>

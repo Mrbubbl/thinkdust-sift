@@ -74,6 +74,26 @@ const W = {
   examplesLabel: ['试试搜：', 'Try:'], exampleTip: ['点一下直接搜', 'Click to search'], examples: ['有人在笑的镜头|适合做开头的空镜|有说话的近景|有没有拍到车牌', 'People laughing|Establishing shot for an opening|Close-up with someone talking|Is a licence plate visible'],
   smartFound: ['按「{q}」找到 {n} 条，最相关的在前', '{n} matches for "{q}", best first'], clearSmart: ['清除', 'Clear'],
   searchRunning: ['正在看截图找「{q}」：{done}/{total}', 'Looking at screenshots for "{q}": {done}/{total}'],
+  bins: ['选集 / 项目', 'Collections / projects'], binsCollections: ['选集', 'Collections'],
+  binsCollectionsHint: ['挑出来的素材，存在这台电脑上，可以跨文件夹。', 'Picked clips, kept on this computer, across folders.'],
+  binsProjects: ['项目', 'Projects'], binsProjectsHint: ['把几个文件夹放在一起，一起搜、一起看。', 'Group several folders to browse and search them together.'],
+  projCreate: ['用勾选的文件夹建项目', 'Create from ticked folders'], projNamePh: ['项目名称', 'Project name'], open: ['打开', 'Open'], del: ['删除', 'Delete'],
+  noBins: ['还没有。', 'None yet.'], selAll: ['全选', 'Select all'], clearSel: ['清除选择', 'Clear selection'],
+  toBin: ['加入选集…', 'Add to collection…'], binPrompt: ['加入哪个选集？输入名称（已有的同名选集会直接加入）。现有：{list}', 'Which collection? Type a name (existing name adds to it). Existing: {list}'],
+  binAdded: ['已加入「{name}」，共 {n} 条', 'Added to "{name}", {n} clips'], selected: ['已选 {n} 条', '{n} selected'],
+  delConfirm: ['删除「{name}」？只删除这个列表，视频文件不会动。', 'Delete "{name}"? Only the list is removed, not the videos.'],
+  estConfirm: ['这次要筛 {new} 条新素材（文件夹共 {videos} 条，已筛 {done} 条），约 {requests} 次 Gemini 请求，预计 {minutes} 分钟。免费额度不够时会自动暂停，明天可以接着跑。开始吗？', 'This sifts {new} new clips ({videos} in the folder, {done} done): about {requests} Gemini requests, roughly {minutes} min. If the free quota runs out it pauses and continues tomorrow. Start?'],
+  folderInfo: ['这个文件夹 {videos} 条视频，这个场景已筛 {done} 条，还有 {new} 条没筛。', '{videos} videos here; {done} sifted for this scenario, {new} still to sift.'],
+  folderAllDone: ['这个文件夹 {videos} 条视频，这个场景已经全部筛过。', '{videos} videos here, all sifted for this scenario.'],
+  queueAdd: ['排到下一个', 'Queue next'], queueLabel: ['排队：', 'Queue:'], queued: ['已加入排队，当前任务结束后自动开始。', 'Queued; it starts when the current run finishes.'],
+  st_quota: ['今天的免费额度用完了，已暂停。明天点「开始」会从断点接着跑。', 'Today\'s free quota is used up; paused. Press Start tomorrow to continue.'],
+  retryFailed: ['重试失败的 {n} 条', 'Retry {n} failed'], missingFiles: ['{n} 条素材找不到原文件（硬盘换了位置或改了名？）', '{n} clips cannot find their file (drive moved or renamed?)'],
+  relink: ['重新关联…', 'Relink…'], relinked: ['重新关联了 {fixed} / {missing} 条', 'Relinked {fixed} of {missing}'], tableBusy: ['这个表格正在被筛选任务写入，复核和移除要等它结束。', 'A sifting task is writing this table; review and removal wait until it finishes.'],
+  versionTitle: ['版本', 'Version'], checkUpdate: ['检查更新', 'Check for updates'], upToDate: ['已经是最新版本 {v}。', 'You have the latest version {v}.'],
+  newVersion: ['有新版本 {v}，去下载 →', 'New version {v} available — download →'], updateFailed: ['暂时查不到，稍后再试。', 'Could not check right now.'],
+  agentTest: ['测试连接', 'Test connection'], agentTestOk: ['可以用：Agent 能调用 {n} 个功能。', 'Works: agents can use {n} tools.'], agentTestBad: ['没连上：', 'Failed: '],
+  shortcuts: ['快捷键：← → 切换 · 空格 播放 · X 选中 · B 加入选集 · Esc 关闭', 'Keys: ← → move · Space play · X select · B add to collection · Esc close'],
+  collectionTitle: ['选集：{name}', 'Collection: {name}'], projectTitle: ['项目：{name}', 'Project: {name}'],
   thisFolder: ['这个文件夹：', 'This folder:'], allVideos: ['全部视频', 'All videos'],
   recentLabel: ['最近：', 'Recent:'], busyFolder: ['正在筛选，等这次结束再换文件夹。', 'Sifting is running; switch folders when it finishes.'],
   newFolder: ['这个文件夹还没筛选过。可以直接用一句话 AI 找，或者在左边开始筛选。', 'This folder has not been sifted yet. Search it with AI right away, or start sifting on the left.'],
@@ -95,7 +115,7 @@ const W = {
   ffMissingTitle: ['找不到 FFmpeg', 'FFmpeg not found'],
   ffMissing: ['Sift 用 FFmpeg 读取视频。Windows 可运行 <code>winget install ffmpeg</code>，macOS 可运行 <code>brew install ffmpeg</code>；也可以在「更多设置」里指定 FFmpeg 所在的文件夹。', 'Sift reads video with FFmpeg. On Windows run <code>winget install ffmpeg</code>, on macOS <code>brew install ffmpeg</code>, or point to its folder under More settings.'],
   missing_input: ['先选择素材文件夹。', 'Choose a footage folder first.'], busy: ['已经有任务在运行。', 'A run is already in progress.'],
-  csv_missing: ['找不到这个表格。', 'That table could not be found.'], busy_csv: ['这个表格正在写入，等任务结束再复核。', 'This table is being written; review after the run finishes.'],
+  csv_missing: ['找不到这个表格。', 'That table could not be found.'], busy_csv: ['这个表格正被一个筛选任务写入（App 或 Agent），等它结束再试。', 'A sifting task (app or agent) is writing this table; try again when it finishes.'],
   offline: ['本地工作台已关闭，请重新运行启动器。', 'The local workspace has stopped. Run the launcher again.'],
   poweredBy: ['由 Gemini Decisions 判断', 'Decisions by Gemini'], untitled: ['结果', 'Results'],
   d_lite: ['轻度', 'Lite'], d_standard: ['标准', 'Standard'], d_deep: ['深度', 'Deep'],
@@ -121,6 +141,7 @@ const t = k => (W[k] ? W[k][L()] : k);
 const tx = v => Array.isArray(v) ? v[L()] : (v && typeof v === 'object') ? (v[lang] || v.en || v.zh || '') : (v ?? '');
 
 const S = {
+  sel: new Set(), queue: [], source: null,
   profiles: [], profile: localStorage.getItem('sift-profile') || 'privacy', showQ: false, depth: localStorage.getItem('sift-depth') || 'standard',
   input: '', output: '', ffmpeg: '', health: {}, state: { status: 'idle', counts: {}, files: [], done: [], errors: [], log: [] },
   stopPending: false, lib: null, filter: 'all', query: '', active: null, review: null, view: 'run',
@@ -267,12 +288,31 @@ function renderRecent() {
   box.replaceChildren(...(list.length ? [el('span', { text: t('recentLabel') }), ...list.map(f =>
     el('button', { type: 'button', text: f.split(/[\\/]/).filter(Boolean).pop(), title: f, onclick: guard(() => setInput(f)) }))] : []));
 }
+function renderQueue() {
+  const box = $('queueBox'); if (!box) return;
+  const items = S.queue.map((f, i) => el('button', { type: 'button', title: f, text: f.split(/[\\/]/).filter(Boolean).pop() + ' ×', onclick: () => { S.queue.splice(i, 1); renderQueue(); } }));
+  box.replaceChildren(...(items.length ? [el('span', { text: t('queueLabel') }), ...items] : []),
+    S.input ? el('button', { type: 'button', text: '+ ' + t('queueAdd'), onclick: guard(async () => {
+      const { path } = await api('pick', { kind: 'input' }); if (!path) return;
+      if (S.state.running) { await api('queue_set', { folders: [...(S.state.queue || []), path] }); toast(t('queued')); } else { S.queue.push(path); renderQueue(); } }) }) : null);
+}
+async function renderFolderInfo() {
+  const box = $('folderInfo'); if (!box) return;
+  if (!S.input || !S.output) { box.textContent = ''; return; }
+  try {
+    const est = await api('estimate', { input: S.input, output: S.output, depth: S.depth });
+    box.textContent = est.new ? fill('folderInfo', est) : fill('folderAllDone', est);
+  } catch { box.textContent = ''; }
+}
 async function loadFolder() {
   S.folder = S.input ? await api('folder_tables', { input: S.input }).catch(() => null) : null;
 }
 function pickDefaultTable() {
-  const tables = S.folder?.tables || [], scene = tables.find(x => x.profile !== 'quick' && x.rows > 0);
-  return scene?.path || tables.find(x => x.rows > 0)?.path || '';
+  // a scenario table that covers the whole folder; otherwise "All videos", so no clip is hidden
+  const tables = S.folder?.tables || [], videos = S.folder?.videos || 0;
+  const scenes = tables.filter(x => x.profile !== 'quick' && x.rows > 0);
+  const full = scenes.find(x => x.rows >= videos), quick = tables.find(x => x.profile === 'quick' && x.rows > 0);
+  return full?.path || quick?.path || scenes[0]?.path || '';
 }
 function renderFolderChips() {
   const box = $('libSub'), f = S.folder;
@@ -280,9 +320,9 @@ function renderFolderChips() {
   const chips = [el('span', { text: t('thisFolder') })];
   const quick = f.tables.find(x => x.profile === 'quick');
   chips.push(el('button', { type: 'button', class: 'tchip', 'aria-current': String(!!S.lib && /sift-quick\.csv$/.test(S.lib.csv)),
-    text: `${t('allVideos')} ${f.videos}`, onclick: guard(async () => { const r = await api('quick_index', { input: S.input }); S.libCsv = r.output; S.only = null; await loadLibrary(); }) }));
+    text: `${t('allVideos')} ${f.videos}`, onclick: guard(async () => { const r = await api('quick_index', { input: S.input }); S.libCsv = r.output; S.only = null; S.source = null; await loadLibrary(); }) }));
   for (const x of f.tables) if (x.profile !== 'quick') chips.push(el('button', { type: 'button', class: 'tchip', 'aria-current': String(S.lib?.csv === x.path),
-    text: `${typeof x.name === 'object' ? tx(x.name) : x.name} ${x.rows}`, title: x.path, onclick: guard(async () => { S.libCsv = x.path; S.only = null; S.filter = 'all'; await loadLibrary(); }) }));
+    text: `${typeof x.name === 'object' ? tx(x.name) : x.name} ${x.rows}`, title: x.path, onclick: guard(async () => { S.libCsv = x.path; S.only = null; S.source = null; S.filter = 'all'; await loadLibrary(); }) }));
   box.replaceChildren(...chips);
 }
 async function setInput(path) {
@@ -292,7 +332,7 @@ async function setInput(path) {
   renderRecent();
   await suggestCsv();
   // the results on the right always follow the chosen folder
-  S.only = null; S.onlyLabel = ''; S.query = ''; $('query').value = ''; S.filter = 'all'; S.active = null; S.ask = null;
+  S.only = null; S.onlyLabel = ''; S.query = ''; $('query').value = ''; S.filter = 'all'; S.active = null; S.ask = null; S.source = null; S.sel = new Set();
   await loadFolder();
   const table = pickDefaultTable();
   if (table) { S.libCsv = table; try { await loadLibrary(); } catch { S.lib = null; renderLibrary(); } }
@@ -300,6 +340,7 @@ async function setInput(path) {
 }
 async function suggestCsv() {
   if (!S.input) { renderPaths(); return; }
+  setTimeout(() => { renderFolderInfo(); renderQueue(); }, 0);
   const inFolder = S.output && S.output.startsWith(S.input.replace(/[\\/]+$/, '') + (S.input.includes('\\') ? '\\' : '/'));
   const auto = !S.output || !inFolder || /[\\/]sift-[a-z0-9-]+\.csv$/i.test(S.output);
   if (auto) { const r = await api('suggest', { input: S.input, profile: S.profile }); S.output = r.path; $('csvHint').textContent = r.exists ? t('csvExists') : t('csvNew'); }
@@ -316,6 +357,11 @@ async function start() {
   if (!S.input) return toast(t('missing_input'));
   if (/sift-quick\.csv$/i.test(S.output || '')) { S.output = ''; await suggestCsv(); }
   field.reset();
+  if (!$('trial').checked) {
+    const est = await api('estimate', { input: S.input, output: S.output, depth: S.depth });
+    if (est.new > 40 && !confirm(fill('estConfirm', est))) return;
+  }
+  await api('queue_set', { folders: S.queue }); S.queue = []; renderQueue();
   await api('start', { input: S.input, output: S.output, profile: S.profile, ffmpeg: S.ffmpeg, key: $('key').value.trim(),
     model: $('model').value.trim(), concurrency: Number($('concurrency').value) || 2, labels: $('labels').value, depth: S.depth,
     trial: $('trial').checked, whisper: $('whisper').checked, batch_note: $('batchNote').value.trim() });
@@ -336,11 +382,13 @@ function paint() {
     line = `${t('st_running')} · ${t('perClip')} ${fmtWait(per)} · ${t('left')} ${fmtWait(remain)} ${t('leftEnd')}`.trim();
   }
   if (S.stopPending && running) line = t('stopping');
+  if (!running && st.status === 'quota') line = t('st_quota');
+  if (!running && (c.errors || 0) > 0 && ['done', 'error'].includes(st.status)) line += ' ' + fill('retryFailed', { n: c.errors }).replace(/^/, '· ');
   $('statusLine').textContent = line;
   document.querySelectorAll('[data-pick="input"]').forEach(b => { b.disabled = running; });
   const pill = $('runPill'); pill.hidden = !running; if (running) pill.textContent = fill('runPill', { done: processed, total: total || '…' });
   const btn = $('start');
-  btn.textContent = running ? (S.stopPending ? t('stopping') : t('stop')) : ($('trial').checked ? t('startTrial') : t('start'));
+  btn.textContent = running ? (S.stopPending ? t('stopping') : t('stop')) : ($('trial').checked ? t('startTrial') : (c.errors > 0 && ['done', 'error'].includes(st.status) ? fill('retryFailed', { n: c.errors }) : t('start')));
   btn.classList.toggle('primary', !running); btn.disabled = S.stopPending && running;
   document.querySelectorAll('#step1 button, #step2 button, #step3 input, #step3 select, #depth button').forEach(n => { if (n.id !== 'start') n.disabled = running || (n.id === 'whisper' && !S.health.whisper); });
   $('jobs').replaceChildren(...(st.files || []).map(f => {
@@ -452,13 +500,20 @@ const resizeField = () => field.resize();
 addEventListener('resize', resizeField);
 
 /* ------------------------------------------------ library */
+function srcParams() {
+  if (S.source?.kind === 'collection') return { collection: S.source.id, output: S.lib?.csv };
+  if (S.source?.kind === 'project') return { project: S.source.id, output: S.lib?.csv };
+  return { output: S.libCsv || S.lib?.csv || S.output };
+}
 async function loadLibrary() {
-  if (!S.output) return;
-  S.lib = await api('library', { output: S.libCsv || S.output, query: S.only ? '' : S.query, filter: S.filter, only: S.only ? S.only.map(m => m[0]) : null });
-  S.libCsv = S.lib.csv; try { localStorage.setItem('sift.lastCsv', S.lib.csv); } catch { }
+  if (!S.output && !S.libCsv && !S.source) return;
+  S.lib = await api('library', { ...srcParams(), query: S.only ? '' : S.query, filter: S.filter, only: S.only ? S.only.map(m => m[0]) : null });
+  S.sel = new Set([...(S.sel || [])].filter(id => S.lib.rows.some(r => r.id === id)));
+  renderNotice();
+  if (!S.source) { S.libCsv = S.lib.csv; try { localStorage.setItem('sift.lastCsv', S.lib.csv); } catch { } }
   if (/sift-quick\.csv$/.test(S.lib.csv) && S.lib.rows.some(r => !r.thumb) && S.coversFor !== S.lib.csv) {
     S.coversFor = S.lib.csv;
-    api('make_covers', { output: S.lib.csv, ffmpeg: S.ffmpeg }).then(r => { if (r.todo) [4000, 10000, 20000, 40000].forEach(ms => setTimeout(() => { if (S.lib?.csv === S.coversFor && !S.only) loadLibrary().catch(() => { }); }, ms)); }).catch(() => { });
+    api('make_covers', { ...srcParams(), ffmpeg: S.ffmpeg }).then(r => { if (r.todo) [4000, 10000, 20000, 40000].forEach(ms => setTimeout(() => { if (S.lib?.csv === S.coversFor && !S.only) loadLibrary().catch(() => { }); }, ms)); }).catch(() => { });
   }
   if (S.input && !S.folder) await loadFolder();
   renderSmartBar();
@@ -490,14 +545,15 @@ function renderLibrary() {
     $('cards').replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/-1' }, el('h3', { text: t('libEmptyTitle') }), el('p', { text: t('libEmpty') }), el('p', { text: t('openFirst') })));
     return;
   }
-  $('libTitle').textContent = /sift-quick\.csv$/.test(lib.csv) ? t('allVideos') : lib.profile ? tx(lib.profile.name) : t('untitled');
+  $('libTitle').textContent = lib.collection ? fill('collectionTitle', { name: lib.collection.name }) : lib.project ? fill('projectTitle', { name: lib.project.name }) : /sift-quick\.csv$/.test(lib.csv) ? t('allVideos') : lib.profile ? tx(lib.profile.name) : t('untitled');
   renderFolderChips();
   const extra = ['best_take', 'portrait', 'landscape', 'log', 'duplicate'].filter(f => lib.counts[f] && lib.counts[f] < lib.total || S.filter === f);
   $('filters').replaceChildren(...['all', 'review', 'flagged', 'highlight', 'speech', 'broll', 'junk', ...extra].map(f =>
     el('button', { class: 'chip', type: 'button', 'aria-pressed': String(S.filter === f), disabled: f !== 'all' && !lib.counts[f],
       onclick: guard(async () => { S.filter = f; await loadLibrary(); }) }, t('f_' + f), el('b', { text: lib.counts[f] || 0 }))));
   $('libToolbar').hidden = !lib.rows.length;
-  $('shownCount').textContent = `${t('shown')} ${lib.shown} ${t('of')} ${lib.total} ${t('clips')}`;
+  $('shownCount').textContent = `${t('shown')} ${lib.shown} ${t('of')} ${lib.total} ${t('clips')}` + (S.sel.size ? ` · ${fill('selected', { n: S.sel.size })}` : '');
+  $('selAll').textContent = S.sel.size ? t('clearSel') : t('selAll');
   if (!lib.rows.length) {
     $('cards').replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/-1' }, el('h3', { text: t('noMatch') }), el('p', { text: S.query && !S.only ? t('tryAI') : t('noMatchHint') })));
   } else {
@@ -514,7 +570,10 @@ function renderLibrary() {
         S.only ? el('div', { class: 'relevance', text: `${Math.round((S.only.find(m => m[0] === r.id)?.[1] || 0) * 100)}%` }) : null,
         el('div', { class: 'sub', text: r.folder, title: r.folder }),
         el('div', { class: 'sub' }, scoreDots(r.score), el('span', { class: 'tag', text: r.summary || choice || r.note || r.date })));
-      if (!r.frames?.length) return card;
+      const pick = el('button', { class: 'sel', type: 'button', 'aria-pressed': String(S.sel.has(r.id)), 'aria-label': t('selAll'), text: S.sel.has(r.id) ? '✓' : '',
+        onclick: e => { e.stopPropagation(); toggleSel(r.id, e.shiftKey); } });
+      const wrap = inner => el('div', { class: 'cardwrap' + (S.sel.has(r.id) ? ' picked' : ''), 'data-id': r.id }, pick, inner);
+      if (!r.frames?.length) return wrap(card);
       const strip = el('div', { class: 'frame-strip' }, r.frames.map(frame =>
         el('button', { type: 'button', title: fmtDur(frame.at), 'aria-label': r.name + ' ' + fmtDur(frame.at), onclick: () => {
           S.active = r.id; renderLibrary();
@@ -522,10 +581,12 @@ function renderLibrary() {
           const play = () => { player.currentTime = frame.at; player.play().catch(() => {}); };
           if (player.readyState) play(); else player.addEventListener('loadedmetadata', play, { once: true });
         } }, el('img', { loading: 'lazy', alt: '', src: thumbUrl(r) + '&frame=' + frame.index }), fmtDur(frame.at))));
-      return el('div', { class: 'clip-frames' }, card, strip);
+      return wrap(el('div', { class: 'clip-frames' }, card, strip));
     }));
+    $('cards').classList.toggle('selecting', S.sel.size > 0);
   }
   renderDetail();
+  if (S.active && !$('detail').hidden) $('detail').append(el('p', { class: 'kbd-hint', text: t('shortcuts') }));
 }
 function timeline(r, video) {
   if (!r.duration || (!r.times.length && !r.usable?.length && !r.highlight?.length)) return null;
@@ -701,7 +762,7 @@ $('rvSkip').onclick = () => reviewNext(false);
 $('rvExit').onclick = guard(async () => { S.review = null; setView('lib'); S.filter = 'all'; await loadLibrary(); });
 $('openSheet').onclick = guard(() => api('open', { output: S.lib.csv }));
 for (const [id, format] of [['toResolve', 'resolve'], ['toPremiere', 'premiere']])
-  $(id).onclick = guard(async () => { await api('nle', { output: S.lib.csv, format, ids: S.lib.rows.map(x => x.id) }); toast(t('nleDone')); });
+  $(id).onclick = guard(async () => { await api('nle', { ...srcParams(), format, ids: targetIds() }); toast(t('nleDone')); });
 let searchTimer; $('query').oninput = () => { if (S.only && !S.ask?.status?.startsWith('run')) { S.only = null; S.onlyLabel = ''; } clearTimeout(searchTimer); searchTimer = setTimeout(guard(async () => { S.query = $('query').value; await loadLibrary(); }), 220); };
 function fill(key, vars) { return Object.entries(vars).reduce((s, [k, v]) => s.replace('{' + k + '}', v), t(key)); }
 function renderSmartBar() {
@@ -728,13 +789,13 @@ async function runSmart(q) {
   const libInFolder = S.lib && S.input && S.lib.csv.startsWith(S.input.replace(/[\\/]+$/, ''));
   if (S.input && !S.folder) await loadFolder();
   const partial = S.folder && S.lib && S.lib.total < S.folder.videos;
-  if (S.input && (!S.lib || !S.lib.total || !libInFolder || partial)) {
+  if (!S.source && S.input && (!S.lib || !S.lib.total || !libInFolder || partial)) {
     const r = await api('quick_index', { input: S.input });
     S.libCsv = r.output; S.filter = 'all'; S.only = null; await loadLibrary();
   }
   if (!S.lib || !S.lib.total) { toast(t('pickFolderFirst')); return; }
   S.only = null; S.filter = 'all';
-  S.ask = await api('smart_search', { output: S.lib.csv, query: q, key: $('key').value.trim(), ffmpeg: S.ffmpeg });
+  S.ask = await api('smart_search', { ...srcParams(), query: q, key: $('key').value.trim(), ffmpeg: S.ffmpeg });
   S.searchedFor = q; renderSmartBar(); await pollAsk();
 }
 $('query').addEventListener('keydown', guard(async e => { if (e.key === 'Enter') { e.preventDefault(); await runSmart(); } }));
@@ -765,14 +826,72 @@ $('runPill').onclick = () => setMode('run');
 
 $('backFind').onclick = () => setMode('find');
 $('query').addEventListener('focus', () => setMode('find'));
+function targetIds() { return S.sel.size ? [...S.sel] : (S.lib?.rows.map(x => x.id) || []); }
+function toggleSel(id, range) {
+  const ids = S.lib.rows.map(r => r.id);
+  if (range && S.lastSel && ids.includes(S.lastSel)) {
+    const [a, b] = [ids.indexOf(S.lastSel), ids.indexOf(id)].sort((x, y) => x - y);
+    ids.slice(a, b + 1).forEach(x => S.sel.add(x));
+  } else if (S.sel.has(id)) S.sel.delete(id); else S.sel.add(id);
+  S.lastSel = id; renderLibrary();
+}
+$('selAll').onclick = () => { if (S.sel.size) S.sel.clear(); else S.lib.rows.forEach(r => S.sel.add(r.id)); renderLibrary(); };
+$('toBin').onclick = guard(async () => {
+  const ids = targetIds(); if (!ids.length) return;
+  const list = (await api('collections', {})).collections;
+  const name = (prompt(fill('binPrompt', { list: list.map(c => c.name).join('、') || '—' }), S.lastBin || '') || '').trim(); if (!name) return;
+  const r = await api('collection_save', { name, ids }); S.lastBin = r.name; toast(fill('binAdded', { name: r.name, n: r.count }));
+});
+function renderNotice() {
+  const box = $('libNotice'), lib = S.lib, parts = [];
+  if (lib?.missing) parts.push(el('span', { class: 'grow', text: fill('missingFiles', { n: lib.missing }) }),
+    el('button', { class: 'btn', type: 'button', text: t('relink'), onclick: guard(async () => {
+      const { path } = await api('pick', { kind: 'input' }); if (!path) return;
+      const r = await api('relink', { output: lib.csv, folder: path }); toast(fill('relinked', r)); await loadLibrary(); }) }));
+  else if (lib?.busy) parts.push(el('span', { class: 'grow', text: t('tableBusy') }));
+  box.hidden = !parts.length; box.replaceChildren(...parts);
+}
+async function openSource(kind, id) {
+  S.source = kind === 'table' ? null : { kind, id }; S.only = null; S.onlyLabel = ''; S.filter = 'all'; S.sel = new Set(); S.active = null;
+  S.query = ''; $('query').value = ''; S.ask = null; S.searchedFor = ''; renderSmartBar?.();
+  await loadLibrary(); $('bins').close?.();
+}
+async function renderBins() {
+  const [cols, projs] = await Promise.all([api('collections', {}), api('projects', {})]);
+  const row = (name, sub, onOpen, onDel) => el('div', { class: 'binrow' }, el('span', { class: 'grow' }, el('b', { text: name }), ' ', el('small', { text: sub })),
+    el('button', { class: 'btn', type: 'button', text: t('open'), onclick: guard(onOpen) }),
+    el('button', { class: 'btn ghost', type: 'button', text: t('del'), onclick: guard(async () => { if (confirm(fill('delConfirm', { name }))) { await onDel(); await renderBins(); } }) }));
+  $('binList').replaceChildren(...(cols.collections.length ? cols.collections.map(c => row(c.name, `${c.count} ${t('clips')}`,
+    () => openSource('collection', c.id), () => api('collection_delete', { id: c.id }))) : [el('p', { class: 'hint', text: t('noBins') })]));
+  $('projList').replaceChildren(...(projs.projects.length ? projs.projects.map(p => row(p.name, p.folders.map(f => f.split(/[\\/]/).filter(Boolean).pop()).join(' · '),
+    () => openSource('project', p.id), () => api('project_delete', { id: p.id }))) : [el('p', { class: 'hint', text: t('noBins') })]));
+  $('projName').placeholder = t('projNamePh');
+  const folders = [...new Set([S.input, ...recentFolders()].filter(Boolean))].slice(0, 10);
+  $('projFolders').replaceChildren(...folders.map(f => el('label', { title: f }, el('input', { type: 'checkbox', value: f, checked: f === S.input }), f.split(/[\\/]/).filter(Boolean).pop())));
+}
+$('openBins').onclick = guard(async () => { await renderBins(); $('bins').showModal(); });
+$('binsClose').onclick = () => $('bins').close();
+$('projCreate').onclick = guard(async () => {
+  const folders = [...$('projFolders').querySelectorAll('input:checked')].map(i => i.value); if (!folders.length) return;
+  const p = await api('project_save', { name: $('projName').value.trim(), folders }); $('projName').value = ''; await openSource('project', p.id);
+});
+addEventListener('keydown', e => {
+  if (S.view !== 'lib' || !S.lib?.rows.length || e.target.closest('input, textarea, select, dialog') || e.metaKey || e.ctrlKey) return;
+  const ids = S.lib.rows.map(r => r.id), i = ids.indexOf(S.active);
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); S.active = ids[Math.max(0, Math.min(ids.length - 1, i + (e.key === 'ArrowRight' ? 1 : -1)))] || ids[0]; renderLibrary(); document.querySelector(`.cardwrap[data-id="${S.active}"]`)?.scrollIntoView({ block: 'nearest' }); }
+  else if (e.key === ' ' && S.active) { e.preventDefault(); const v = $('detail').querySelector('video'); if (v) v.paused ? v.play().catch(() => { }) : v.pause(); }
+  else if ((e.key === 'x' || e.key === 'X') && S.active) toggleSel(S.active, e.shiftKey);
+  else if ((e.key === 'b' || e.key === 'B') && (S.active || S.sel.size)) { if (!S.sel.size) S.sel.add(S.active); $('toBin').click(); }
+  else if (e.key === 'Escape' && S.active) { S.active = null; renderLibrary(); }
+});
 $('askShown').onclick = guard(async () => {
   if (!S.health.key) { openSettings(t('needKeySearch')); return; }
-  const ids = S.lib?.rows.map(x => x.id) || []; if (!ids.length) return;
+  const ids = targetIds(); if (!ids.length) return;
   let question = $('query').value.trim();
   if (!question || (S.only && question === S.searchedFor)) question = (prompt(t('askPrompt'), question) || '').trim();
   if (!question) return;
   if (!confirm(fill('askConfirm', { n: ids.length }))) return;
-  S.ask = await api('ask_start', { output: S.lib.csv, ids, question, ffmpeg: S.ffmpeg, key: $('key').value.trim() });
+  S.ask = await api('ask_start', { ...srcParams(), ids, question, ffmpeg: S.ffmpeg, key: $('key').value.trim() });
   renderSmartBar(); pollAsk();
 });
 async function pollAsk() {
@@ -792,18 +911,18 @@ const removeRecords = guard(async ids => {
   if (ids.includes(S.active)) S.active = null;
   toast(`${t('removed')} ${res.removed} ${t('clips')}`); await loadLibrary();
 });
-$('removeShown').onclick = () => removeRecords(S.lib.rows.map(x => x.id));
+$('removeShown').onclick = () => removeRecords(targetIds());
 $('copyOut').onclick = guard(async () => {
   const { path } = await api('pick', { kind: 'dest' }); if (!path) return;
-  const r = await api('copy', { dest: path, ids: S.lib.rows.map(x => x.id) }); toast(`${t('copied')} ${r.copied} ${t('clips')}`);
+  const r = await api('copy', { dest: path, ids: targetIds() }); toast(`${t('copied')} ${r.copied} ${t('clips')}`);
 });
 $('exportOut').onclick = guard(async () => {
   const { path } = await api('pick', { kind: 'export' }); if (!path) return;
-  const r = await api('export', { output: S.lib.csv, target: path, ids: S.lib.rows.map(x => x.id) }); toast(`${t('exported')} ${r.exported} ${t('clips')}`);
+  const r = await api('export', { ...srcParams(), target: path, ids: targetIds() }); toast(`${t('exported')} ${r.exported} ${t('clips')}`);
 });
 document.querySelectorAll('[data-pick]').forEach(b => b.onclick = guard(async () => {
   const kind = b.dataset.pick; const { path } = await api('pick', { kind }); if (!path) return;
-  if (kind === 'catalog') { S.libCsv = path; S.filter = 'all'; S.active = null; await loadLibrary(); return; }
+  if (kind === 'catalog') { S.source = null; S.libCsv = path; S.filter = 'all'; S.active = null; await loadLibrary(); return; }
   if (kind === 'input') { await setInput(path); return; }
   S[kind] = path;
   if (kind === 'ffmpeg') { S.health = await api('health', { ffmpeg: path }); renderHealth(); }
@@ -819,8 +938,29 @@ translate();
 if (S.input) await suggestCsv();
 await poll();
 setInterval(poll, 1000);
+$('ver').textContent = config.version ? 'v' + config.version : '';
+$('verLine').textContent = config.version ? 'Sift ' + config.version : '';
+$('checkUpdate').onclick = guard(async () => {
+  let latest;
+  try { latest = (await (await fetch('https://api.github.com/repos/Mrbubbl/thinkdust-sift/releases/latest')).json()).tag_name; } catch { }
+  if (!latest) { toast(t('updateFailed')); return; }
+  const newer = latest.replace(/^v/, '').split('.').map(Number), mine = (config.version || '0').split('.').map(Number);
+  const isNewer = newer.some((n, i) => n !== (mine[i] || 0) && (newer.slice(0, i).every((m, j) => m === (mine[j] || 0))) && n > (mine[i] || 0));
+  if (isNewer) { if (confirm(fill('newVersion', { v: latest }))) window.open('https://thinkdustai.com/sift/', '_blank'); }
+  else toast(fill('upToDate', { v: latest }));
+});
+$('agentTest').onclick = guard(async () => {
+  $('agentTestOut').textContent = t('testing');
+  const r = await api('agent_test', {});
+  $('agentTestOut').textContent = r.ok ? fill('agentTestOk', { n: r.tools.length }) : t('agentTestBad') + (r.error || '');
+});
 setView('lib');
 try { S.libCsv = localStorage.getItem('sift.lastCsv') || ''; } catch { }
-if (S.input) { await loadFolder(); if (!S.libCsv || !S.libCsv.startsWith(S.input.replace(/[\\/]+$/, ''))) S.libCsv = pickDefaultTable() || S.libCsv; }
-try { if (S.libCsv || S.output) { await loadLibrary(); $('query').focus(); } else { renderLibrary(); } }
+const wanted = new URLSearchParams(location.search);
+if (wanted.get('folder')) { S.input = wanted.get('folder'); await suggestCsv(); }
+if (wanted.get('csv')) S.libCsv = wanted.get('csv');
+if (wanted.get('collection')) S.source = { kind: 'collection', id: wanted.get('collection') };
+if (S.input && !wanted.get('csv') && !wanted.get('collection')) { await loadFolder(); if (!S.libCsv || !S.libCsv.startsWith(S.input.replace(/[\\/]+$/, ''))) S.libCsv = pickDefaultTable() || S.libCsv; }
+try { if (S.libCsv || S.output || S.source) { await loadLibrary(); if (wanted.get('q')) { $('query').value = wanted.get('q'); S.query = wanted.get('q'); await loadLibrary(); } $('query').focus(); } else { renderLibrary(); } }
 catch { S.lib = null; renderLibrary(); }
+renderQueue(); renderFolderInfo();

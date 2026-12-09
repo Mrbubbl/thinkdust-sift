@@ -131,7 +131,7 @@ def image_block(path: Path) -> dict:
 
 
 async def smart_search(rows: list[dict], query: str, lang: str, key: str, on_progress=None, *,
-                       csv_file: Path | None = None, ffmpeg: Path | None = None, stop=None) -> dict:
+                       csv_file: Path | None = None, ffmpeg: Path | None = None, stop=None, csv_for: dict | None = None) -> dict:
     """Return {file_path: relevance 0..1}. Looks at each clip's preview frames plus its text record."""
     query = query.strip()
     if not query:
@@ -146,20 +146,21 @@ async def smart_search(rows: list[dict], query: str, lang: str, key: str, on_pro
             on_progress(done[0], total_steps[0])
 
     frames: dict[str, list[Path]] = {}
-    if csv_file is not None:
-        missing = [r for r in rows if not clip_frames(csv_file, r["file_path"])]
+    table_of = (lambda fp: csv_for.get(fp)) if csv_for else (lambda fp: csv_file)
+    if csv_file is not None or csv_for:
+        missing = [r for r in rows if not clip_frames(table_of(r["file_path"]), r["file_path"])]
         total_steps[0] += len(missing)
         if missing and ffmpeg is not None:
             frame_slots = asyncio.Semaphore(4)
 
             async def grab(r):
                 if not (stop and stop()):
-                    await ensure_cover(csv_file, r["file_path"], ffmpeg, _float(r.get("duration_sec")), frame_slots)
+                    await ensure_cover(table_of(r["file_path"]), r["file_path"], ffmpeg, _float(r.get("duration_sec")), frame_slots)
                 tick()
 
             await asyncio.gather(*(grab(r) for r in missing))
         for r in rows:
-            frames[r["file_path"]] = clip_frames(csv_file, r["file_path"])
+            frames[r["file_path"]] = clip_frames(table_of(r["file_path"]), r["file_path"])
 
     visual = any(frames.values())
     size = VISUAL_BATCH if visual else SEARCH_BATCH
@@ -333,6 +334,128 @@ def ask_columns(columns: list[str]) -> list[str]:
 def parse_cell(value: str):
     m = re.match(r"^(是|否|Yes|No) \((\d+)%\)$", value or "")
     return (m.group(1) in ("是", "Yes"), int(m.group(2)) / 100) if m else None
+
+
+
+# ---------------------------------------------------------------- visual index (Gemini Embedding 2)
+EMBED_MODEL = "gemini-embedding-2"
+EMBED_DIM = 768
+VERIFY_TOP = 32          # candidates the Decisions model double-checks
+INDEX_MIN_SCORE = 0.18   # cosine below this is never a match
+
+
+def index_file(scope: str) -> Path:
+    import hashlib
+    target = engine.USER_HOME / "index" / (hashlib.sha1(scope.encode("utf-8")).hexdigest()[:20] + ".json")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def load_index(scope: str) -> dict:
+    try:
+        return json.loads(index_file(scope).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_index(scope: str, index: dict):
+    target = index_file(scope)
+    tmp = target.with_suffix(".tmp")
+    tmp.write_text(json.dumps(index), encoding="utf-8")
+    tmp.replace(target)
+
+
+def _stamp(path: str) -> str:
+    try:
+        st = Path(path).stat()
+        return f"{st.st_size}:{int(st.st_mtime)}"
+    except OSError:
+        return ""
+
+
+def _norm(vec):
+    length = math.sqrt(sum(v * v for v in vec)) or 1.0
+    return [round(v / length, 5) for v in vec]
+
+
+async def _embed(client, contents):
+    from google.genai import types
+    result = await client.models.embed_content(model=EMBED_MODEL, contents=contents,
+                                               config=types.EmbedContentConfig(output_dimensionality=EMBED_DIM))
+    return _norm(list(result.embeddings[0].values))
+
+
+async def build_index(scope: str, items: list, key: str, ffmpeg, on_progress=None, stop=None) -> dict:
+    """items: [(row, table)]. Embeds each clip's cover (plus its text record) once; later searches reuse it."""
+    from google.genai import types
+    index = load_index(scope)
+    todo = [(r, t) for r, t in items if index.get(r["file_path"], {}).get("stamp") != _stamp(r["file_path"])]
+    if not todo:
+        return index
+    done = [0]
+    frame_slots, api_slots = asyncio.Semaphore(4), asyncio.Semaphore(4)
+
+    async def one(row, table, client):
+        try:
+            if stop and stop():
+                return
+            cover = None
+            frames = clip_frames(table, row["file_path"], 1)
+            if frames:
+                cover = frames[0]
+            elif ffmpeg is not None:
+                cover = await ensure_cover(table, row["file_path"], ffmpeg, _float(row.get("duration_sec")), frame_slots)
+            if cover is None:
+                return
+            contents = [types.Part.from_bytes(data=cover.read_bytes(), mime_type="image/jpeg")]
+            record = row_text(row, 300)
+            if record:
+                contents.append(record)
+            vec = await engine.call_with_retry(lambda: _embed(client, contents), api_slots)
+            index[row["file_path"]] = {"stamp": _stamp(row["file_path"]), "v": vec}
+        except Exception as exc:
+            if engine.status_of(exc) in (401, 403, 404):
+                raise
+        finally:
+            done[0] += 1
+            if on_progress:
+                on_progress(done[0], len(todo))
+            if done[0] % 40 == 0:
+                save_index(scope, index)
+
+    async with make_client(key) as client:
+        await asyncio.gather(*(one(r, t, client) for r, t in todo))
+    save_index(scope, index)
+    return index
+
+
+async def indexed_search(scope: str, items: list, query: str, lang: str, key: str, ffmpeg,
+                         on_progress=None, stop=None, verify: bool = True) -> dict:
+    """Fast search: rank by the visual index, then let the Decisions model confirm the best candidates."""
+    phase = {"n": 0, "total": len(items) + 1}
+
+    def step(done, total):
+        if on_progress:
+            on_progress(done, total)
+
+    index = await build_index(scope, items, key, ffmpeg, step, stop)
+    async with make_client(key) as client:
+        qvec = await engine.call_with_retry(lambda: _embed(client, [query]), asyncio.Semaphore(1))
+    ranked = []
+    for row, table in items:
+        entry = index.get(row["file_path"])
+        if entry:
+            score = sum(a * b for a, b in zip(qvec, entry["v"]))
+            if score >= INDEX_MIN_SCORE:
+                ranked.append((score, row, table))
+    ranked.sort(key=lambda x: -x[0])
+    top = ranked[:VERIFY_TOP]
+    if not verify or not top:
+        return {r["file_path"]: s for s, r, _ in top}
+    frames_for = {r["file_path"]: t for _, r, t in top}
+    checked = await smart_search([r for _, r, _ in top], query, lang, key, None,
+                                 csv_for=frames_for, ffmpeg=ffmpeg, stop=stop)
+    return checked
 
 
 __all__ = ["api_key", "smart_search", "ask_videos", "write_answers", "ask_columns", "parse_cell", "row_text"]

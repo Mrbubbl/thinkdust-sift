@@ -1,0 +1,383 @@
+"""End-to-end regression test for Sift: workspace HTTP API, MCP server and the browser UI.
+
+Runs offline: the Gemini SDK client is replaced by tests/fake_gemini.py. Needs ffmpeg on PATH.
+    python tests/regress.py            # backend + MCP
+    python tests/regress.py --ui       # also the UI in headless Chromium (needs playwright)
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parent
+WORK = Path(tempfile.mkdtemp(prefix="sift-regress-"))
+os.environ["SIFT_HOME"] = str(WORK / "home")
+os.environ.pop("FAKE_GEMINI_FAIL", None)
+sys.path[:0] = [str(ROOT), str(HERE)]
+
+import fake_gemini  # noqa: E402
+
+fake_gemini.install()
+import sift as engine  # noqa: E402
+import workspace  # noqa: E402
+
+workspace.open_path = lambda *a, **k: None  # never open Finder/Explorer windows during tests
+
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def check(name, ok, detail=""):
+    RESULTS.append((name, bool(ok), str(detail)[:300]))
+    print(("  ok   " if ok else "  FAIL ") + name + ("" if ok else f"  -> {detail}"), flush=True)
+    return ok
+
+
+def make_video(path: Path, color: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", f"color=c={color}:s=320x240:d=3",
+                    "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono", "-shortest", "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-c:a", "aac", str(path)], check=True)
+
+
+FX = WORK / "footage"
+A, B, C = FX / "A", FX / "B", FX / "C"
+for p, c in [(A / "snow_walk_mountain.mp4", "white"), (A / "city_night.mp4", "navy"), (A / "beach_day.mp4", "yellow"),
+             (B / "forest_trail.mp4", "green"), (B / "snow_ridge.mp4", "white"),
+             (C / "desk.mp4", "gray"), (C / "street.mp4", "red")]:
+    make_video(p, c)
+
+# ---------------------------------------------------------------- start the workspace server
+threading.Thread(target=workspace.main, args=(["--no-browser", "--port", "0"],), daemon=True).start()
+marker = engine.USER_HOME / "workspace.json"
+for _ in range(100):
+    if marker.is_file():
+        break
+    time.sleep(0.1)
+URL = json.loads(marker.read_text())["url"]
+HOST = URL.split("/")[2]
+
+
+def get(name):
+    with urllib.request.urlopen(URL + name, timeout=30) as r:
+        return json.loads(r.read())
+
+
+def post(action, data=None):
+    body = json.dumps(data or {}).encode()
+    req = urllib.request.Request(URL + action, body, {"Content-Type": "application/json", "Origin": "http://" + HOST})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return json.loads(r.read())
+
+
+def wait_run(timeout=120):
+    end = time.time() + timeout
+    while time.time() < end:
+        st = get("state")
+        if not st.get("running"):
+            return st
+        time.sleep(0.4)
+    return get("state")
+
+
+def wait_ask(timeout=90):
+    end = time.time() + timeout
+    while time.time() < end:
+        st = post("ask_status")
+        if st.get("status") != "running":
+            return st
+        time.sleep(0.3)
+    return post("ask_status")
+
+
+def ids_named(lib, *names):
+    return [r["id"] for r in lib["rows"] if any(n in r.get("name", "") + r.get("path", "") for n in names)]
+
+
+print("backend")
+cfg = get("config")
+check("config reports version", cfg.get("version") == engine.__version__, cfg)
+check("health ok", "key" in get("health"), get("health"))
+
+# quick index + library before any sifting
+q = post("quick_index", {"input": str(A)})
+lib = post("library", {"output": q["output"]})
+check("quick index lists every video", lib.get("total") == 3, lib)
+check("quick view is merged ('all')", lib.get("all") is True, lib.keys())
+ft = post("folder_tables", {"input": str(A)})
+check("folder_tables counts videos", ft.get("videos") == 3, ft)
+cov = post("make_covers", {"output": q["output"]})
+check("make_covers schedules covers", cov.get("todo") == 3, cov)
+time.sleep(3)
+lib = post("library", {"output": q["output"]})
+check("covers appear in quick view", all(r.get("thumb") for r in lib["rows"]), [r.get("thumb") for r in lib["rows"]])
+
+# estimate -> run -> estimate
+est = post("estimate", {"input": str(A), "output": str(A / "sift-general.csv"), "depth": "lite"})
+check("estimate before run", est.get("new") == 3 and est.get("done") == 0 and est.get("requests") == 3, est)
+r = post("start", {"input": str(A), "output": str(A / "sift-general.csv"), "profile": "general", "depth": "lite", "labels": "zh"})
+check("start accepted", "error" not in r, r)
+st = wait_run()
+check("run finishes", st.get("status") == "done", {k: st.get(k) for k in ("status", "counts", "errors", "log")})
+table = A / "sift-general.csv"
+_, rows = engine.read_catalog(table)
+check("table has one row per clip", len(rows) == 3, len(rows))
+est = post("estimate", {"input": str(A), "output": str(table), "depth": "lite"})
+check("estimate after run: nothing new", est.get("new") == 0 and est.get("done") == 3, est)
+lib = post("library", {"output": str(table)})
+check("table library", lib.get("total") == 3 and lib.get("missing") == 0 and lib.get("busy") is False, {k: lib.get(k) for k in ("total", "missing", "busy")})
+lib_q = post("library", {"output": q["output"]})
+merged = next((r for r in lib_q["rows"] if "snow_walk" in r.get("path", "")), {})
+import sources  # noqa: E402
+borrowed = {r["file_path"]: r for r, _ in sources.merged_items(A / "sift-quick.csv")}
+check("quick view borrows the sifted analysis", all(r.get("fingerprint") and r.get("profile") == "general" for r in borrowed.values()) and lib_q["total"] == 3,
+      list(borrowed.values())[:1])
+
+# AI search: visual index path
+srch = post("smart_search", {"output": q["output"], "query": "在雪山散步的镜头"})
+done = wait_ask()
+snow_id = ids_named(lib_q, "snow_walk")[0]
+check("AI search (index) finds the snowy clip", done.get("status") == "done" and [m[0] for m in done.get("matches", [])] == [snow_id], done)
+check("AI search used the visual index", done.get("engine") == "index", done.get("engine"))
+index_files = list((engine.USER_HOME / "index").glob("*.json"))
+check("visual index saved on this computer", len(index_files) == 1, index_files)
+calls = fake_gemini.CALLS["embed"]
+post("smart_search", {"output": q["output"], "query": "snow mountain walk"})
+wait_ask()
+check("second search reuses the index (only the query is embedded)", fake_gemini.CALLS["embed"] == calls + 1, fake_gemini.CALLS)
+
+# AI search: fallback when embedding is unavailable
+os.environ["FAKE_GEMINI_FAIL"] = "embed"
+post("smart_search", {"output": str(table), "query": "雪地 snow"})
+done = wait_ask()
+os.environ.pop("FAKE_GEMINI_FAIL")
+check("AI search falls back to frame scan", done.get("engine") == "scan" and [m[0] for m in done.get("matches", [])] == [snow_id], done)
+
+# ask on a real table writes a column
+lib = post("library", {"output": str(table)})
+r = post("ask_start", {"output": str(table), "ids": [x["id"] for x in lib["rows"]], "question": "画面里有人吗"})
+done = wait_ask()
+cols, _ = engine.read_catalog(table)
+check("ask writes a column into the table", done.get("status") == "done" and any("画面里有人吗" in c for c in cols), (done, cols[-3:]))
+
+# collections across folders
+post("quick_index", {"input": str(B)})
+libB = post("library", {"output": str(B / "sift-quick.csv")})
+col = post("collection_save", {"name": "雪景", "ids": ids_named(libB, "snow_ridge")})
+lib = post("library", {"output": str(table)})
+col = post("collection_save", {"name": "雪景", "ids": [snow_id]})
+check("collection saved with clips from two folders", col.get("count") == 2, col)
+cols_list = post("collections")["collections"]
+check("collections listed", len(cols_list) == 1 and cols_list[0]["name"] == "雪景", cols_list)
+check("collections stored locally", (engine.USER_HOME / "collections.json").is_file())
+libC = post("library", {"collection": col["id"]})
+check("open collection", libC.get("total") == 2 and libC.get("collection", {}).get("name") == "雪景", libC.get("total"))
+exp = WORK / "export.csv"
+r = post("export", {"collection": col["id"], "target": str(exp), "ids": [x["id"] for x in libC["rows"]]})
+check("export a collection", r.get("exported") == 2 and exp.is_file(), r)
+r = post("nle", {"collection": col["id"], "format": "premiere", "ids": [x["id"] for x in libC["rows"]]})
+check("Premiere XML from a collection", r.get("path") and Path(r["path"]).is_file(), r)
+sel = post("collection_save", {"id": col["id"], "remove_ids": [snow_id]})
+check("remove from collection", sel.get("count") == 1, sel)
+
+# projects
+pr = post("project_save", {"name": "冬季项目", "folders": [str(A), str(B)]})
+libP = post("library", {"project": pr["id"]})
+check("project shows clips of both folders", libP.get("total") == 5 and libP.get("project", {}).get("name") == "冬季项目", libP.get("total"))
+check("projects stored locally", (engine.USER_HOME / "projects.json").is_file())
+
+# busy guard + remove
+with table.open("rb+") as hold:
+    engine.lock_catalog(hold)
+    busy = post("library", {"output": str(table)})
+    rem = post("remove", {"output": str(table), "ids": [snow_id]})
+check("busy table is detected", busy.get("busy") is True, busy.get("busy"))
+check("remove refuses a busy table", rem.get("error") == "busy_csv", rem)
+post("library", {"output": str(table)})
+rem = post("remove", {"output": str(table), "ids": ids_named(post("library", {"output": str(table)}), "beach")})
+check("remove one record", rem.get("removed") == 1, rem)
+est = post("estimate", {"input": str(A), "output": str(table), "depth": "lite"})
+check("removed clip counts as new again", est.get("new") == 1, est)
+
+# relink after moving the drive
+A2 = FX / "A-moved"
+shutil.move(str(A), str(A2))
+lib = post("library", {"output": str(A2 / "sift-general.csv")})
+check("moved footage reported missing", lib.get("missing") == 2, lib.get("missing"))
+rl = post("relink", {"output": str(A2 / "sift-general.csv"), "folder": str(A2)})
+lib = post("library", {"output": str(A2 / "sift-general.csv")})
+check("relink fixes paths", rl.get("fixed") == 2 and lib.get("missing") == 0, (rl, lib.get("missing")))
+check("relink keeps the covers", all(r.get("thumb") for r in lib["rows"]), [r.get("thumb") for r in lib["rows"]])
+libQ2 = post("library", {"output": str(A2 / "sift-quick.csv")})
+check("relink also fixes the folder's other tables", libQ2.get("missing") == 0, libQ2.get("missing"))
+
+# queue: two folders one after another
+post("queue_set", {"folders": [str(C)]})
+post("start", {"input": str(B), "output": "", "profile": "general", "depth": "lite", "labels": "zh"})
+st = wait_run()
+time.sleep(1)
+st = wait_run()
+check("queued folder runs after the first", (B / "sift-general.csv").is_file() and (C / "sift-general.csv").is_file(),
+      [p.name for p in B.iterdir()] + [p.name for p in C.iterdir()])
+
+# quota: stops early, resumable
+D = FX / "D"
+for i, color in enumerate(["blue", "purple", "pink", "brown", "cyan"]):
+    make_video(D / f"clip{i}.mp4", color)
+os.environ["FAKE_GEMINI_FAIL"] = "quota"
+before = fake_gemini.CALLS["decisions"]
+post("start", {"input": str(D), "output": "", "profile": "general", "depth": "lite", "labels": "zh", "concurrency": 1})
+st = wait_run()
+os.environ.pop("FAKE_GEMINI_FAIL")
+check("quota pauses the run", st.get("status") == "quota", st.get("status"))
+check("quota stops sending requests", fake_gemini.CALLS["decisions"] - before <= 3, fake_gemini.CALLS["decisions"] - before)
+post("start", {"input": str(D), "output": "", "profile": "general", "depth": "lite", "labels": "zh"})
+st = wait_run()
+_, rows = engine.read_catalog(D / "sift-general.csv")
+check("resume after quota sifts everything", st.get("status") == "done" and len(rows) == 5 and not any(r.get("error") for r in rows),
+      (st.get("status"), len(rows)))
+
+# agents
+at = post("agent_test")
+check("agent connection test (MCP handshake)", at.get("ok") and len(at.get("tools", [])) == 12, at)
+
+# single instance
+env = {**os.environ, "PYTHONPATH": str(ROOT)}
+out = subprocess.run([sys.executable, str(ROOT / "workspace.py"), "--no-browser"], capture_output=True, text=True, timeout=20, env=env)
+check("second launch reuses the running window", URL in out.stdout, out.stdout + out.stderr)
+
+# ---------------------------------------------------------------- MCP server
+print("mcp")
+proc = subprocess.Popen([sys.executable, str(HERE / "mcp_fake.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": f"{ROOT}{os.pathsep}{HERE}"})
+seq = [0]
+
+
+def rpc(method, params=None, notify=False):
+    msg = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+    if not notify:
+        seq[0] += 1
+        msg["id"] = seq[0]
+    proc.stdin.write(json.dumps(msg) + "\n")
+    proc.stdin.flush()
+    if notify:
+        return None
+    line = proc.stdout.readline()
+    return json.loads(line)
+
+
+def tool(tool_name, **args):
+    res = rpc("tools/call", {"name": tool_name, "arguments": args})["result"]
+    text = res["content"][0]["text"]
+    try:
+        return json.loads(text), res.get("isError")
+    except ValueError:
+        return text, res.get("isError")
+
+
+init = rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {}, "clientInfo": {"name": "regress", "version": "1"}})
+check("mcp initialize", init.get("result", {}).get("serverInfo"), init)
+rpc("notifications/initialized", notify=True)
+names = [t["name"] for t in rpc("tools/list")["result"]["tools"]]
+check("mcp tools/list", len(names) == 12 and "sift_search" in names, names)
+E = FX / "E"
+for n, c in [("snowfield.mp4", "white"), ("kitchen.mp4", "orange")]:
+    make_video(E / n, c)
+r, err = tool("sift_folder", folder=str(E))
+check("mcp sift_folder", not err and r.get("videos") == 2, r)
+r, err = tool("sift_estimate", folder=str(E), depth="lite")
+check("mcp sift_estimate", not err and r.get("new") == 2, r)
+r, err = tool("sift_run", folder=str(E), depth="lite", wait_seconds=1)
+job = r.get("job_id") if isinstance(r, dict) else None
+check("mcp sift_run returns a job", job and not err, r)
+r, err = tool("sift_status", job_id=job, wait_seconds=50)
+check("mcp sift_status reaches done", isinstance(r, dict) and r.get("status") == "done", r)
+r, err = tool("sift_search", query="雪地里的镜头", folder=str(E), wait_seconds=50)
+files = [m.get("file") for m in (r.get("result", {}).get("clips") or [])] if isinstance(r, dict) else []
+check("mcp sift_search finds the snowy clip", files and files[0].endswith("snowfield.mp4") and len(files) == 1, r)
+r, err = tool("sift_query", folder=str(E), limit=5)
+check("mcp sift_query by folder", isinstance(r, dict) and len(r.get("clips", [])) == 2, r)
+r, err = tool("sift_collection", action="create", name="agent picks", files=[str(E / "snowfield.mp4")])
+cid = r.get("id") if isinstance(r, dict) else None
+check("mcp sift_collection create", cid and not err, r)
+r, err = tool("sift_export", collection=cid, format="resolve", output=str(WORK / "agent.csv"))
+check("mcp sift_export collection", not err and (WORK / "agent.csv").is_file(), r)
+r, err = tool("sift_ask", question="有人吗", files=[str(E / "kitchen.mp4")], folder=str(E), wait_seconds=50)
+check("mcp sift_ask", isinstance(r, dict) and r.get("status") == "done", r)
+proc.stdin.close()
+proc.wait(10)
+
+# ---------------------------------------------------------------- UI
+if "--ui" in sys.argv:
+    print("ui")
+    from playwright.sync_api import sync_playwright
+
+    shots = WORK / "shots"
+    shots.mkdir()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        for label, size in [("desktop", {"width": 1440, "height": 900}), ("narrow", {"width": 420, "height": 860})]:
+            page = browser.new_page(viewport=size)
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(URL + "?folder=" + urllib.request.quote(str(A2)))
+            page.wait_for_selector(".cardwrap", timeout=15000)
+            check(f"[{label}] folder opens on All videos (no clip hidden)", page.locator(".cardwrap").count() == 3, page.locator(".cardwrap").count())
+            check(f"[{label}] version in header", page.locator("#ver").inner_text().startswith("v"), page.locator("#ver").inner_text())
+            page.screenshot(path=str(shots / f"{label}-library.png"))
+            if label == "desktop":
+                page.locator(".cardwrap").first.hover()
+                page.locator(".cardwrap .sel").first.click()
+                page.locator(".cardwrap .sel").nth(2).click(modifiers=["Shift"])
+                check("shift-select a range", "已选 3" in page.locator("#shownCount").inner_text() or "3 selected" in page.locator("#shownCount").inner_text(),
+                      page.locator("#shownCount").inner_text())
+                page.locator("#selAll").click()
+                page.fill("#query", "在雪山散步的镜头")
+                page.click("#aiSearch")
+                page.wait_for_function("() => !document.querySelector('#smartBar')?.textContent.match(/…|\\.\\.\\./)", timeout=30000)
+                time.sleep(1.5)
+                page.screenshot(path=str(shots / "desktop-search.png"))
+                check("AI search shows the snowy clip", page.locator(".cardwrap").count() == 1 and "snow_walk" in page.locator(".cardwrap").first.inner_html(),
+                      page.locator(".cardwrap").count())
+                page.click("#openBins")
+                page.wait_for_selector("#bins[open]")
+                check("collections dialog lists the collection", "雪景" in page.locator("#binList").inner_text(), page.locator("#binList").inner_text())
+                check("projects dialog lists the project", "冬季项目" in page.locator("#projList").inner_text(), page.locator("#projList").inner_text())
+                page.screenshot(path=str(shots / "desktop-bins.png"))
+                page.locator("#projList .binrow button").first.click()
+                page.wait_for_function("() => document.querySelector('#libTitle')?.textContent.includes('冬季项目')", timeout=10000)
+                time.sleep(1)
+                page.screenshot(path=str(shots / "desktop-project.png"))
+                check("open a project (folder A was moved away, so only B)", page.locator(".cardwrap").count() == 2, (page.locator(".cardwrap").count(), errors, page.locator("#libTitle").inner_text(), page.locator("#cards").inner_text()[:200]))
+                page.locator(".cardwrap .card").first.click()
+                page.keyboard.press("ArrowRight")
+                page.keyboard.press("x")
+                check("keyboard: x selects", page.locator(".cardwrap.picked").count() == 1, page.locator(".cardwrap.picked").count())
+                check("shortcut hint shown", page.locator(".kbd-hint").count() == 1)
+                page.keyboard.press("Escape")
+                page.click("button.tpl >> nth=4")
+                time.sleep(1)
+                check("choosing a scenario opens the run panel", page.locator(".mode-run").count() == 1)
+                check("folder info line", page.locator("#folderInfo").inner_text().strip() != "", page.locator("#folderInfo").inner_text())
+                page.screenshot(path=str(shots / "desktop-run.png"))
+                page.locator("[data-t='agents'], #openAgents").first.click() if page.locator("#openAgents").count() else None
+                page.evaluate("document.getElementById('agentTest').click()")
+                page.wait_for_function("() => /可以用|Works|没连上|Failed/.test(document.getElementById('agentTestOut').textContent)", timeout=30000)
+                check("agent test button", "可以用" in page.locator("#agentTestOut").inner_text() or "Works" in page.locator("#agentTestOut").inner_text(),
+                      page.locator("#agentTestOut").inner_text())
+            check(f"[{label}] no script errors", not errors, errors)
+            page.close()
+        browser.close()
+    print("screenshots:", shots)
+
+failed = [r for r in RESULTS if not r[1]]
+print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} passed · work dir {WORK}")
+sys.exit(1 if failed else 0)

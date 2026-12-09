@@ -120,3 +120,28 @@ def install(key: str, command: list[str]) -> dict:
         data.setdefault("mcpServers", {})[NAME] = json_block(target, command)["mcpServers"][NAME]
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {"file": str(path), "registered": _registered(key)}
+
+
+def test(command: list[str]) -> dict:
+    """Start Sift's MCP server exactly as the agents will, and ask it which tools it offers."""
+    import subprocess
+    entry = server_entry(command)
+    messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}]
+    try:
+        proc = subprocess.run([entry["command"], *entry["args"]], input="\n".join(json.dumps(m) for m in messages) + "\n",
+                              capture_output=True, text=True, encoding="utf-8", timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    tools = []
+    for line in proc.stdout.splitlines():
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            continue
+        if reply.get("id") == 2:
+            tools = [t["name"] for t in reply.get("result", {}).get("tools", [])]
+    if not tools:
+        return {"ok": False, "error": (proc.stderr or proc.stdout or "no reply")[-400:]}
+    return {"ok": True, "tools": tools}
