@@ -1118,6 +1118,21 @@ def _has_onnxruntime() -> bool:
 WHISPER_WORKER = r'''
 import json, sys
 out, sys.stdout = sys.stdout, sys.stderr
+try:  # faster-whisper <= 1.2 passes metadata_errors=, which PyAV 15+ no longer accepts
+    import av
+    _av_open = av.open
+
+    def _open(*args, **kwargs):
+        try:
+            return _av_open(*args, **kwargs)
+        except TypeError:
+            if kwargs.pop("metadata_errors", None) is None:
+                raise
+            return _av_open(*args, **kwargs)
+
+    av.open = _open
+except Exception:
+    pass
 from faster_whisper import WhisperModel
 try:
     import onnxruntime  # noqa: F401
@@ -1644,6 +1659,29 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
         else:
             notice("没找到 faster-whisper（Sift 自带的和本机其他 Python 都没有），本次跳过转写。安装：pip install faster-whisper")
 
+    speech_state = {"failures": 0, "told": False}
+
+    async def safe_transcribe(proxy, language, multilingual) -> str:
+        """A transcription problem never fails the clip: it is reported once, and after three failures in a row
+        transcription is switched off for the rest of the run."""
+        nonlocal whisper
+        if whisper is None:
+            return ""
+        try:
+            text = await whisper.transcribe(proxy, language, multilingual)
+            speech_state["failures"] = 0
+            return text
+        except Exception as exc:
+            speech_state["failures"] += 1
+            if not speech_state["told"]:
+                notice(f"语音转写出错，这条先不带转写继续：{type(exc).__name__}: {exc}")
+                speech_state["told"] = True
+            if speech_state["failures"] >= 3:
+                notice("语音转写连续失败 3 次，本次后面的素材不再转写。")
+                whisper.close()
+                whisper = None
+            return ""
+
     decider = Decider(client, args.model, api_slots, announce,
                       lambda exc: notice(str(exc)), on_wait)
     hardware = {"darwin": "videotoolbox", "win32": "cuda"}.get(sys.platform)
@@ -1791,10 +1829,7 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
             local_transcript_attempted = bool(frame_interval and whisper is not None and has_audio and not lite)
             if local_transcript_attempted:
                 stage("transcribe")
-                try:
-                    row["transcript"] = await whisper.transcribe(proxy, None, True)
-                except Exception as exc:
-                    log_error(video, exc, "transcribe")
+                row["transcript"] = await safe_transcribe(proxy, None, True)
             answers = await decide(profile, decider, proxy, duration, has_audio, tools["ffmpeg"], media_slots,
                                    lang, notice, stage if on_event else None, depth=args.depth, context=context,
                                    frame_interval=frame_interval, transcript=row.get("transcript", ""))
@@ -1803,7 +1838,7 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
                 speech, language, multilingual = speech_language(profile, row)
                 if speech:
                     stage("transcribe")
-                    row["transcript"] = await whisper.transcribe(proxy, language, multilingual)
+                    row["transcript"] = await safe_transcribe(proxy, language, multilingual)
             return row
         finally:
             shutil.rmtree(temporary, ignore_errors=True)

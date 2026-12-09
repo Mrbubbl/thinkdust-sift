@@ -250,11 +250,21 @@ stub = WORK / "whisper-python"
 subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(stub)], check=True)
 site = next((stub / "lib").glob("python3*/site-packages")) if (stub / "lib").is_dir() else stub / "Lib" / "site-packages"
 (site / "faster_whisper").mkdir(parents=True)
-(site / "faster_whisper" / "__init__.py").write_text(
+(site / "av").mkdir()
+(site / "av" / "__init__.py").write_text(  # like PyAV 15+: no metadata_errors argument any more
+    "def open(path, mode='r', **kwargs):\n"
+    "    if kwargs: raise TypeError(\"open() got an unexpected keyword argument 'metadata_errors'\")\n"
+    "    return None\n", encoding="utf-8")
+(site / "faster_whisper" / "__init__.py").write_text(  # like faster-whisper 1.2.1, which still passes it
+    "import os\n"
     "from types import SimpleNamespace\n"
+    "import av\n"
     "class WhisperModel:\n"
     "    def __init__(self, *a, **k): pass\n"
-    "    def transcribe(self, path, **k): return [SimpleNamespace(text='在雪山上散步')], None\n", encoding="utf-8")
+    "    def transcribe(self, path, **k):\n"
+    "        av.open(path, mode='r', metadata_errors='ignore')\n"
+    "        if os.environ.get('STUB_WHISPER_BROKEN'): raise RuntimeError('model files are damaged')\n"
+    "        return [SimpleNamespace(text='在雪山上散步')], None\n", encoding="utf-8")
 stub_python = stub / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 os.environ["SIFT_WHISPER_PYTHON"] = str(stub_python)
 engine._EXTERNAL_PYTHON.clear()  # forget the earlier "not installed" answer, as a restart would
@@ -268,8 +278,21 @@ post("start", {"input": str(F), "output": "", "profile": "general", "depth": "st
 st = wait_run()
 os.environ.pop("FAKE_GEMINI_SPEECH")
 _, rows = engine.read_catalog(F / "sift-general.csv")
-check("transcript comes from the external faster-whisper", rows and rows[0].get("transcript") == "在雪山上散步",
+check("transcript comes from the external faster-whisper (works with new PyAV)", rows and rows[0].get("transcript") == "在雪山上散步",
       (st.get("status"), st.get("log", [])[-5:], rows[0].get("transcript") if rows else None))
+
+G = FX / "G"
+for i, color in enumerate(["teal", "maroon", "lime", "silver"]):
+    make_video(G / f"talk{i}.mp4", color)
+os.environ.update(FAKE_GEMINI_SPEECH="1", STUB_WHISPER_BROKEN="1")
+post("start", {"input": str(G), "output": "", "profile": "general", "depth": "standard", "labels": "zh", "whisper": True, "concurrency": 1})
+st = wait_run()
+for k in ("FAKE_GEMINI_SPEECH", "STUB_WHISPER_BROKEN"):
+    os.environ.pop(k)
+_, rows = engine.read_catalog(G / "sift-general.csv")
+check("a transcription failure does not fail the clip", st.get("status") == "done" and len(rows) == 4 and not any(r.get("error") for r in rows),
+      (st.get("status"), [r.get("error") for r in rows]))
+check("the failure is reported in the run log", any("语音转写出错" in line for line in st.get("log", [])), st.get("log", [])[-6:])
 
 # agents
 at = post("agent_test")
