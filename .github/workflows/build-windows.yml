@@ -5,6 +5,10 @@ on:
       release_tag:
         description: Existing GitHub Release tag (optional)
         required: false
+      asset_name:
+        description: File name on the Release (default Sift-Windows.zip)
+        required: false
+        default: Sift-Windows.zip
 
 permissions:
   contents: write
@@ -49,4 +53,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
-        run: gh release upload "$RELEASE_TAG" Sift-Windows.zip --clobber --repo "$GITHUB_REPOSITORY"
+          ASSET_NAME: ${{ inputs.asset_name || 'Sift-Windows.zip' }}
+        run: |
+          [ "$ASSET_NAME" = "Sift-Windows.zip" ] || cp Sift-Windows.zip "$ASSET_NAME"
+          gh release upload "$RELEASE_TAG" "$ASSET_NAME" --clobber --repo "$GITHUB_REPOSITORY"
