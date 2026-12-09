@@ -382,6 +382,31 @@ def pick(kind):
     return value
 
 
+def folder_tables(folder: Path, _profiles=None) -> dict:
+    """Result tables that belong to a footage folder, newest first, plus how many videos the folder holds."""
+    if not folder.is_dir():
+        return {"tables": [], "videos": 0}
+    names = {}
+    try:
+        for pid, prof in engine.load_profiles().items():
+            names[pid] = prof.get("name")
+    except Exception:
+        pass
+    tables = []
+    for csv_file in sorted(folder.glob("sift-*.csv"), key=lambda p: p.stat().st_mtime, reverse=True):
+        if csv_file.name.startswith("._"):
+            continue
+        try:
+            _, rows = engine.read_catalog(csv_file)
+        except Exception:
+            continue
+        pid = csv_file.stem[5:]
+        tables.append({"path": str(csv_file), "profile": pid, "name": names.get(pid) or ({"zh": "全部视频", "en": "All videos"} if pid == "quick" else pid),
+                       "rows": len(rows), "mtime": csv_file.stat().st_mtime})
+    videos = sum(1 for _ in engine.scan_videos(folder, lambda exc: None))
+    return {"tables": tables, "videos": videos}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Sift by ThinkDust workspace")
     parser.add_argument("--input-dir", default="")
@@ -394,6 +419,19 @@ def main(argv=None):
     if options.pick:
         print(pick(options.pick))
         return
+    marker = engine.USER_HOME / "workspace.json"
+    if not options.port and not options.input_dir and not options.output_csv:
+        try:  # already running: bring that window back instead of starting a second copy
+            known = json.loads(marker.read_text(encoding="utf-8"))
+            import urllib.request
+            with urllib.request.urlopen(known["url"] + "config", timeout=1.5) as reply:
+                if reply.status == 200:
+                    if not options.no_browser:
+                        webbrowser.open(known["url"])
+                    print(f"Sift workspace · {known['url']}", flush=True)
+                    return
+        except Exception:
+            pass
     ws = Workspace(options)
     token = "/" + secrets.token_urlsafe(24) + "/"
 
@@ -546,6 +584,8 @@ def main(argv=None):
                     folder = Path(data.get("input") or "").expanduser()
                     result["path"] = str(folder / f"sift-{data.get('profile', 'general')}.csv") if folder.is_dir() else ""
                     result["exists"] = Path(result["path"]).is_file() if result["path"] else False
+                elif action == "folder_tables":
+                    result.update(folder_tables(Path(str(data.get("input") or "")).expanduser(), ws.profiles if hasattr(ws, "profiles") else None))
                 elif action == "library":
                     result = ws.library(data)
                 elif action == "open":
@@ -577,6 +617,17 @@ def main(argv=None):
                         key = asker.api_key(data.get("key"))
                         tools, _ = engine.find_tools(data.get("ffmpeg") or None)
                         _, rows = engine.read_catalog(path)
+                        if path.name == "sift-quick.csv":  # whole folder: borrow what other tables already know
+                            known = {}
+                            for other in path.parent.glob("sift-*.csv"):
+                                if other.name in (path.name,) or other.name.startswith("._"):
+                                    continue
+                                try:
+                                    for r in engine.read_catalog(other)[1]:
+                                        known.setdefault(r["file_path"], {}).update({k: v for k, v in r.items() if v})
+                                except Exception:
+                                    continue
+                            rows = [{**r, **known.get(r["file_path"], {})} for r in rows]
                         pid, lang = ws.catalog_profile.get(str(path), (None, "zh"))
                         ws.ask_cancel.clear()
                         ws.ask_state = {"status": "running", "kind": "search", "question": query, "done": 0,
@@ -600,6 +651,27 @@ def main(argv=None):
 
                         threading.Thread(target=search_work, daemon=True, name="sift-search").start()
                         result.update(ws.ask_state)
+                elif action == "make_covers":
+                    path = csv_path(data["output"])
+                    tools, _ = engine.find_tools(data.get("ffmpeg") or None)
+                    if tools.get("ffmpeg") and not getattr(ws, "covers_busy", False):
+                        _, rows = engine.read_catalog(path)
+                        todo = [r for r in rows if not engine.thumb_path(path, r["file_path"]).is_file()]
+                        result["todo"] = len(todo)
+                        if todo:
+                            ws.covers_busy = True
+
+                            def covers_work():
+                                async def go():
+                                    slots = asyncio.Semaphore(4)
+                                    await asyncio.gather(*(asker.ensure_cover(path, r["file_path"], tools["ffmpeg"],
+                                                                              asker._float(r.get("duration_sec")), slots) for r in todo))
+                                try:
+                                    asyncio.run(go())
+                                finally:
+                                    ws.covers_busy = False
+
+                            threading.Thread(target=covers_work, daemon=True, name="sift-covers").start()
                 elif action == "quick_index":
                     folder = Path(str(data.get("input") or "")).expanduser()
                     if not folder.is_dir():
@@ -726,9 +798,21 @@ def main(argv=None):
             print(f"Sift workspace · {url}", flush=True)
         if not options.no_browser:
             webbrowser.open(url)
+        try:
+            engine.USER_HOME.mkdir(parents=True, exist_ok=True)
+            marker.write_text(json.dumps({"url": url, "pid": os.getpid()}), encoding="utf-8")
+        except OSError:
+            pass
         server.timeout = 2
-        while ws.running or time.monotonic() - ws.last_seen < 600:
-            server.handle_request()
+        try:
+            while ws.running or ws.ask_state.get("status") == "running" or time.monotonic() - ws.last_seen < 600:
+                server.handle_request()
+        finally:
+            try:
+                if json.loads(marker.read_text(encoding="utf-8")).get("url") == url:
+                    marker.unlink()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

@@ -74,6 +74,7 @@ const W = {
   examplesLabel: ['试试搜：', 'Try:'], exampleTip: ['点一下直接搜', 'Click to search'], examples: ['有人在笑的镜头|适合做开头的空镜|有说话的近景|有没有拍到车牌', 'People laughing|Establishing shot for an opening|Close-up with someone talking|Is a licence plate visible'],
   smartFound: ['按「{q}」找到 {n} 条，最相关的在前', '{n} matches for "{q}", best first'], clearSmart: ['清除', 'Clear'],
   searchRunning: ['正在看截图找「{q}」：{done}/{total}', 'Looking at screenshots for "{q}": {done}/{total}'],
+  thisFolder: ['这个文件夹：', 'This folder:'], allVideos: ['全部视频', 'All videos'],
   recentLabel: ['最近：', 'Recent:'], busyFolder: ['正在筛选，等这次结束再换文件夹。', 'Sifting is running; switch folders when it finishes.'],
   newFolder: ['这个文件夹还没筛选过。可以直接用一句话 AI 找，或者在左边开始筛选。', 'This folder has not been sifted yet. Search it with AI right away, or start sifting on the left.'],
   pickFolderFirst: ['先在左边选一个素材文件夹，或打开一张结果表格。', 'Pick a footage folder on the left, or open a results table.'],
@@ -266,6 +267,24 @@ function renderRecent() {
   box.replaceChildren(...(list.length ? [el('span', { text: t('recentLabel') }), ...list.map(f =>
     el('button', { type: 'button', text: f.split(/[\\/]/).filter(Boolean).pop(), title: f, onclick: guard(() => setInput(f)) }))] : []));
 }
+async function loadFolder() {
+  S.folder = S.input ? await api('folder_tables', { input: S.input }).catch(() => null) : null;
+}
+function pickDefaultTable() {
+  const tables = S.folder?.tables || [], scene = tables.find(x => x.profile !== 'quick' && x.rows > 0);
+  return scene?.path || tables.find(x => x.rows > 0)?.path || '';
+}
+function renderFolderChips() {
+  const box = $('libSub'), f = S.folder;
+  if (!f || !S.input) { box.textContent = S.lib?.csv || ''; return; }
+  const chips = [el('span', { text: t('thisFolder') })];
+  const quick = f.tables.find(x => x.profile === 'quick');
+  chips.push(el('button', { type: 'button', class: 'tchip', 'aria-current': String(!!S.lib && /sift-quick\.csv$/.test(S.lib.csv)),
+    text: `${t('allVideos')} ${f.videos}`, onclick: guard(async () => { const r = await api('quick_index', { input: S.input }); S.libCsv = r.output; S.only = null; await loadLibrary(); }) }));
+  for (const x of f.tables) if (x.profile !== 'quick') chips.push(el('button', { type: 'button', class: 'tchip', 'aria-current': String(S.lib?.csv === x.path),
+    text: `${typeof x.name === 'object' ? tx(x.name) : x.name} ${x.rows}`, title: x.path, onclick: guard(async () => { S.libCsv = x.path; S.only = null; S.filter = 'all'; await loadLibrary(); }) }));
+  box.replaceChildren(...chips);
+}
 async function setInput(path) {
   if (S.state.running) { toast(t('busyFolder')); return; }
   S.input = path;
@@ -274,8 +293,10 @@ async function setInput(path) {
   await suggestCsv();
   // the results on the right always follow the chosen folder
   S.only = null; S.onlyLabel = ''; S.query = ''; $('query').value = ''; S.filter = 'all'; S.active = null; S.ask = null;
-  try { await loadLibrary(); }
-  catch { S.lib = null; renderLibrary(); toast(t('newFolder')); }
+  await loadFolder();
+  const table = pickDefaultTable();
+  if (table) { S.libCsv = table; try { await loadLibrary(); } catch { S.lib = null; renderLibrary(); } }
+  else { S.lib = null; renderLibrary(); toast(t('newFolder')); }
 }
 async function suggestCsv() {
   if (!S.input) { renderPaths(); return; }
@@ -433,8 +454,13 @@ addEventListener('resize', resizeField);
 /* ------------------------------------------------ library */
 async function loadLibrary() {
   if (!S.output) return;
-  S.lib = await api('library', { output: S.output, query: S.only ? '' : S.query, filter: S.filter, only: S.only ? S.only.map(m => m[0]) : null });
-  try { localStorage.setItem('sift.lastCsv', S.lib.csv); } catch { }
+  S.lib = await api('library', { output: S.libCsv || S.output, query: S.only ? '' : S.query, filter: S.filter, only: S.only ? S.only.map(m => m[0]) : null });
+  S.libCsv = S.lib.csv; try { localStorage.setItem('sift.lastCsv', S.lib.csv); } catch { }
+  if (/sift-quick\.csv$/.test(S.lib.csv) && S.lib.rows.some(r => !r.thumb) && S.coversFor !== S.lib.csv) {
+    S.coversFor = S.lib.csv;
+    api('make_covers', { output: S.lib.csv, ffmpeg: S.ffmpeg }).then(r => { if (r.todo) [4000, 10000, 20000, 40000].forEach(ms => setTimeout(() => { if (S.lib?.csv === S.coversFor && !S.only) loadLibrary().catch(() => { }); }, ms)); }).catch(() => { });
+  }
+  if (S.input && !S.folder) await loadFolder();
   renderSmartBar();
   if (S.active && !S.lib.rows.find(r => r.id === S.active)) S.active = null;
   renderLibrary();
@@ -459,13 +485,13 @@ function renderLibrary() {
   $('startReview').textContent = review ? `${t('startReview')} (${review})` : t('noReview');
   $('startReview').disabled = !review;
   if (!lib) {
-    $('libTitle').textContent = t('viewFind'); $('libSub').textContent = '';
+    $('libTitle').textContent = t('viewFind'); renderFolderChips();
     $('filters').replaceChildren(); $('libToolbar').hidden = true; $('detail').hidden = true; $('lib').classList.remove('open');
     $('cards').replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/-1' }, el('h3', { text: t('libEmptyTitle') }), el('p', { text: t('libEmpty') }), el('p', { text: t('openFirst') })));
     return;
   }
-  $('libTitle').textContent = lib.profile ? tx(lib.profile.name) : t('untitled');
-  $('libSub').textContent = lib.csv;
+  $('libTitle').textContent = /sift-quick\.csv$/.test(lib.csv) ? t('allVideos') : lib.profile ? tx(lib.profile.name) : t('untitled');
+  renderFolderChips();
   const extra = ['best_take', 'portrait', 'landscape', 'log', 'duplicate'].filter(f => lib.counts[f] && lib.counts[f] < lib.total || S.filter === f);
   $('filters').replaceChildren(...['all', 'review', 'flagged', 'highlight', 'speech', 'broll', 'junk', ...extra].map(f =>
     el('button', { class: 'chip', type: 'button', 'aria-pressed': String(S.filter === f), disabled: f !== 'all' && !lib.counts[f],
@@ -667,7 +693,7 @@ $('key').oninput = renderHealth;
 $('chkKey').onclick = () => openSettings();
 $('chkFfmpeg').onclick = () => openSettings();
 $('dlgClose').onclick = () => $('dialog').close();
-$('gotoLib').onclick = guard(async () => { setMode('find'); setView('lib'); S.filter = 'all'; await loadLibrary(); });
+$('gotoLib').onclick = guard(async () => { setMode('find'); setView('lib'); S.filter = 'all'; S.only = null; S.libCsv = S.output; await loadFolder(); await loadLibrary(); });
 $('gotoReview').onclick = guard(openReview);
 $('startReview').onclick = guard(openReview);
 $('rvConfirm').onclick = () => reviewNext(true);
@@ -700,9 +726,11 @@ async function runSmart(q) {
   q = (q ?? $('query').value).trim(); if (!q) return;
   $('query').value = q;
   const libInFolder = S.lib && S.input && S.lib.csv.startsWith(S.input.replace(/[\\/]+$/, ''));
-  if (S.input && (!S.lib || !S.lib.total || !libInFolder)) {
+  if (S.input && !S.folder) await loadFolder();
+  const partial = S.folder && S.lib && S.lib.total < S.folder.videos;
+  if (S.input && (!S.lib || !S.lib.total || !libInFolder || partial)) {
     const r = await api('quick_index', { input: S.input });
-    S.output = r.output; S.filter = 'all'; S.only = null; await loadLibrary();
+    S.libCsv = r.output; S.filter = 'all'; S.only = null; await loadLibrary();
   }
   if (!S.lib || !S.lib.total) { toast(t('pickFolderFirst')); return; }
   S.only = null; S.filter = 'all';
@@ -775,7 +803,7 @@ $('exportOut').onclick = guard(async () => {
 });
 document.querySelectorAll('[data-pick]').forEach(b => b.onclick = guard(async () => {
   const kind = b.dataset.pick; const { path } = await api('pick', { kind }); if (!path) return;
-  if (kind === 'catalog') { S.output = path; S.filter = 'all'; S.active = null; await loadLibrary(); return; }
+  if (kind === 'catalog') { S.libCsv = path; S.filter = 'all'; S.active = null; await loadLibrary(); return; }
   if (kind === 'input') { await setInput(path); return; }
   S[kind] = path;
   if (kind === 'ffmpeg') { S.health = await api('health', { ffmpeg: path }); renderHealth(); }
@@ -792,6 +820,7 @@ if (S.input) await suggestCsv();
 await poll();
 setInterval(poll, 1000);
 setView('lib');
-if (!S.output) { try { S.output = localStorage.getItem('sift.lastCsv') || ''; } catch { } }
-try { if (S.output) { await loadLibrary(); $('query').focus(); } else { renderLibrary(); } }
+try { S.libCsv = localStorage.getItem('sift.lastCsv') || ''; } catch { }
+if (S.input) { await loadFolder(); if (!S.libCsv || !S.libCsv.startsWith(S.input.replace(/[\\/]+$/, ''))) S.libCsv = pickDefaultTable() || S.libCsv; }
+try { if (S.libCsv || S.output) { await loadLibrary(); $('query').focus(); } else { renderLibrary(); } }
 catch { S.lib = null; renderLibrary(); }
