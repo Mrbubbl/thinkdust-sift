@@ -74,6 +74,8 @@ const W = {
   examplesLabel: ['试试搜：', 'Try:'], exampleTip: ['点一下直接搜', 'Click to search'], examples: ['有人在笑的镜头|适合做开头的空镜|有说话的近景|有没有拍到车牌', 'People laughing|Establishing shot for an opening|Close-up with someone talking|Is a licence plate visible'],
   smartFound: ['按「{q}」找到 {n} 条，最相关的在前', '{n} matches for "{q}", best first'], clearSmart: ['清除', 'Clear'],
   searchRunning: ['正在看截图找「{q}」：{done}/{total}', 'Looking at screenshots for "{q}": {done}/{total}'],
+  recentLabel: ['最近：', 'Recent:'], busyFolder: ['正在筛选，等这次结束再换文件夹。', 'Sifting is running; switch folders when it finishes.'],
+  newFolder: ['这个文件夹还没筛选过。可以直接用一句话 AI 找，或者在左边开始筛选。', 'This folder has not been sifted yet. Search it with AI right away, or start sifting on the left.'],
   pickFolderFirst: ['先在左边选一个素材文件夹，或打开一张结果表格。', 'Pick a footage folder on the left, or open a results table.'],
   folder_missing: ['找不到这个文件夹。', 'That folder could not be found.'],
   smartWorking: ['正在找「{q}」…', 'Searching for "{q}"…'], askBtn: ['对这些素材提问…', 'Ask about these clips…'],
@@ -258,9 +260,27 @@ function renderPaths() {
   $('step2').classList.toggle('done', !!S.input);
   $('step1').classList.add('done');
 }
+function recentFolders() { try { return JSON.parse(localStorage.getItem('sift.recent') || '[]'); } catch { return []; } }
+function renderRecent() {
+  const list = recentFolders().filter(f => f !== S.input).slice(0, 6), box = $('recentFolders');
+  box.replaceChildren(...(list.length ? [el('span', { text: t('recentLabel') }), ...list.map(f =>
+    el('button', { type: 'button', text: f.split(/[\\/]/).filter(Boolean).pop(), title: f, onclick: guard(() => setInput(f)) }))] : []));
+}
+async function setInput(path) {
+  if (S.state.running) { toast(t('busyFolder')); return; }
+  S.input = path;
+  try { localStorage.setItem('sift.recent', JSON.stringify([path, ...recentFolders().filter(f => f !== path)].slice(0, 10))); } catch { }
+  renderRecent();
+  await suggestCsv();
+  // the results on the right always follow the chosen folder
+  S.only = null; S.onlyLabel = ''; S.query = ''; $('query').value = ''; S.filter = 'all'; S.active = null; S.ask = null;
+  try { await loadLibrary(); }
+  catch { S.lib = null; renderLibrary(); toast(t('newFolder')); }
+}
 async function suggestCsv() {
   if (!S.input) { renderPaths(); return; }
-  const auto = !S.output || /[\\/]sift-[a-z0-9-]+\.csv$/i.test(S.output);
+  const inFolder = S.output && S.output.startsWith(S.input.replace(/[\\/]+$/, '') + (S.input.includes('\\') ? '\\' : '/'));
+  const auto = !S.output || !inFolder || /[\\/]sift-[a-z0-9-]+\.csv$/i.test(S.output);
   if (auto) { const r = await api('suggest', { input: S.input, profile: S.profile }); S.output = r.path; $('csvHint').textContent = r.exists ? t('csvExists') : t('csvNew'); }
   renderPaths();
 }
@@ -273,6 +293,7 @@ async function start() {
   renderHealth();
   if (!S.health.ffmpeg) return dialog(t('ffMissingTitle'), t('ffMissing'));
   if (!S.input) return toast(t('missing_input'));
+  if (/sift-quick\.csv$/i.test(S.output || '')) { S.output = ''; await suggestCsv(); }
   field.reset();
   await api('start', { input: S.input, output: S.output, profile: S.profile, ffmpeg: S.ffmpeg, key: $('key').value.trim(),
     model: $('model').value.trim(), concurrency: Number($('concurrency').value) || 2, labels: $('labels').value, depth: S.depth,
@@ -295,6 +316,7 @@ function paint() {
   }
   if (S.stopPending && running) line = t('stopping');
   $('statusLine').textContent = line;
+  document.querySelectorAll('[data-pick="input"]').forEach(b => { b.disabled = running; });
   const pill = $('runPill'); pill.hidden = !running; if (running) pill.textContent = fill('runPill', { done: processed, total: total || '…' });
   const btn = $('start');
   btn.textContent = running ? (S.stopPending ? t('stopping') : t('stop')) : ($('trial').checked ? t('startTrial') : t('start'));
@@ -677,7 +699,8 @@ async function runSmart(q) {
   if (!S.health.key) { openSettings(t('needKeySearch')); return; }
   q = (q ?? $('query').value).trim(); if (!q) return;
   $('query').value = q;
-  if ((!S.lib || !S.lib.total) && S.input) {
+  const libInFolder = S.lib && S.input && S.lib.csv.startsWith(S.input.replace(/[\\/]+$/, ''));
+  if (S.input && (!S.lib || !S.lib.total || !libInFolder)) {
     const r = await api('quick_index', { input: S.input });
     S.output = r.output; S.filter = 'all'; S.only = null; await loadLibrary();
   }
@@ -753,6 +776,7 @@ $('exportOut').onclick = guard(async () => {
 document.querySelectorAll('[data-pick]').forEach(b => b.onclick = guard(async () => {
   const kind = b.dataset.pick; const { path } = await api('pick', { kind }); if (!path) return;
   if (kind === 'catalog') { S.output = path; S.filter = 'all'; S.active = null; await loadLibrary(); return; }
+  if (kind === 'input') { await setInput(path); return; }
   S[kind] = path;
   if (kind === 'ffmpeg') { S.health = await api('health', { ffmpeg: path }); renderHealth(); }
   if (kind === 'input') await suggestCsv(); else renderPaths();
@@ -762,7 +786,7 @@ document.querySelectorAll('[data-pick]').forEach(b => b.onclick = guard(async ()
 const [profiles, config] = await Promise.all([api('profiles'), api('config')]);
 S.profiles = profiles; S.health = await api('health', { ffmpeg: config.ffmpeg_dir });
 if (!profiles.find(p => p.id === S.profile)) S.profile = profiles[0]?.id;
-S.input = config.input_dir || ''; S.output = config.output_csv || ''; S.ffmpeg = config.ffmpeg_dir || '';
+S.input = config.input_dir || ''; S.output = config.output_csv || ''; S.ffmpeg = config.ffmpeg_dir || ''; renderRecent();
 translate();
 if (S.input) await suggestCsv();
 await poll();

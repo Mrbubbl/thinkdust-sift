@@ -419,3 +419,8 @@ footer a { color: inherit; }
 .templates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .tpl b, .tpl .meta { overflow-wrap: anywhere; }
 .page.mode-run .side .run { grid-template-columns: minmax(360px, 480px) minmax(0, 1fr); }
+
+.recent { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; font-size: 12px; color: var(--graphite); }
+.recent button { border: 1px solid var(--line); background: var(--white); border-radius: 999px; padding: 3px 10px; font: inherit; color: var(--ink); cursor: pointer; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent button[aria-current="true"] { border-color: var(--ink); }
+.recent button:hover { border-color: var(--ink); }
