@@ -3,6 +3,9 @@
 Behaviour is steered with environment variables read on every call:
   FAKE_GEMINI_FAIL=quota   every Decisions request fails with 429 (daily quota)
   FAKE_GEMINI_FAIL=embed   the embedding model answers 404 (forces the full frame scan)
+  FAKE_GEMINI_FAIL=embedquota  image embeddings answer 429 (the query still works)
+  FAKE_GEMINI_FAIL=embedquota_all  every embedding answers 429
+  Images count as snow when they are almost white.
   FAKE_GEMINI_SPEECH=1     every clip is answered as having speech
 Clips whose text mentions "snow" (or 雪) match searches about snow; everything else does not.
 """
@@ -41,11 +44,19 @@ class _Decisions:
         if os.environ.get("FAKE_GEMINI_FAIL") == "quota":
             raise FakeError(429, "RESOURCE_EXHAUSTED: quota exceeded for today")
         texts = _texts(input)
-        numbered = {}
-        for t in texts:
-            m = re.match(r"#(\d+)\s", t)
-            if m:
-                numbered[int(m.group(1))] = t
+        numbered, current = {}, None
+        for b in input:  # a clip's text record, then its screenshots
+            if isinstance(b, dict) and b.get("type") == "text":
+                m = re.match(r"#(\d+)\s", b["text"])
+                if m:
+                    current = int(m.group(1))
+                    numbered[current] = b["text"]
+            elif isinstance(b, dict) and b.get("type") == "image" and current is not None:
+                import base64, io
+                from PIL import Image, ImageStat
+                bright = sum(ImageStat.Stat(Image.open(io.BytesIO(base64.b64decode(b["data"]))).convert("L")).mean)
+                if bright > 240:
+                    numbered[current] += " snow"
         whole = " ".join(texts)
         answers = {}
         for qid, q in questions.items():
@@ -90,7 +101,17 @@ class _Models:
         CALLS["embed"] += 1
         if os.environ.get("FAKE_GEMINI_FAIL") == "embed":
             raise FakeError(404, "models/gemini-embedding-2 is not found")
+        has_image = any(getattr(c, "inline_data", None) for c in contents)
+        if os.environ.get("FAKE_GEMINI_FAIL") == "embedquota_all" or (os.environ.get("FAKE_GEMINI_FAIL") == "embedquota" and has_image):
+            raise FakeError(429, "RESOURCE_EXHAUSTED: embedding quota")
         text = " ".join(c for c in contents if isinstance(c, str))
+        for c in contents:  # an image counts as "snow" when it is almost white
+            data = getattr(getattr(c, "inline_data", None), "data", None)
+            if data:
+                import io
+                from PIL import Image, ImageStat
+                bright = sum(ImageStat.Stat(Image.open(io.BytesIO(data)).convert("L")).mean)
+                text += f" image{int(bright)}" + (" snow" if bright > 240 else "")
         dim = getattr(config, "output_dimensionality", None) or 768
         vec = [0.0] * dim
         if _snowy(text):

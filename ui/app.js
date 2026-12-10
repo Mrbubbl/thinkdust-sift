@@ -98,6 +98,16 @@ const W = {
   tablesHint: ['所有结果表格都放在这里，每个素材文件夹一个子文件夹，里面的「来源文件夹.txt」写着对应哪个素材文件夹。以前放在素材文件夹里的表格照样能打开、接着跑。', 'Every result table is kept here, one subfolder per footage folder; its 来源文件夹.txt names the footage folder. Tables kept inside footage folders by older versions still open and resume.'],
   tablesOpen: ['打开这个位置', 'Open this place'], tablesChange: ['换一个位置…', 'Choose another place…'], tablesReset: ['恢复默认位置', 'Use the default place'],
   footageIn: ['素材文件夹', 'Footage folder'], tableIn: ['表格', 'Table'], showTable: ['打开表格所在位置', 'Show table location'],
+  scanQuota: ['今天画面索引额度用完，这次是逐条看截图找的', 'Index quota used up today; this search looked at frames clip by clip'],
+  searchMore: ['再查 {n} 条', 'Check {n} more'],
+  unindexed: ['{n} 条没建好画面索引，这次没搜到它们', '{n} clips not indexed yet were left out'],
+  unindexedQuota: ['今天画面索引额度用完，还有 {n} 条没建好、这次没搜到，明天再搜会补上', 'Index quota used up today: {n} clips not indexed yet were left out; searching again tomorrow fills them in'],
+  scanConfirm: ['画面索引现在用不了，要改成逐条看截图：{n} 条素材，大约 {r} 次 Gemini 请求，比较慢也比较耗额度。继续吗？', 'The visual index is unavailable, so every clip would be checked frame by frame: {n} clips, about {r} Gemini requests (slow, uses quota). Continue?'],
+  subsOut: ['导出字幕', 'Export subtitles'],
+  subsWhere: ['导出 {n} 条的字幕（SRT）。放在每条视频旁边、和视频同名吗？剪映和 Premiere 导入视频时会自动带上。\n点「取消」可以另选一个文件夹。', 'Export subtitles (SRT) for {n} clips. Put each next to its video with the same name? CapCut and Premiere pick them up on import.\nCancel to choose a folder instead.'],
+  subsDone: ['已导出 {n} 份字幕', 'Exported {n} subtitle files'],
+  subsMissing: ['{n} 条还没有带时间的转写：开着「语音转写」再点一次「开始」就会补上', '{n} clips have no timed transcript yet: run again with speech transcription on to add it'],
+  matchedOf: ['{n} / {total} 条', '{n} of {total} clips'], moreRows: ['再显示 {n} 条', 'Show {n} more'],
   thisFolder: ['这个文件夹：', 'This folder:'], allVideos: ['全部视频', 'All videos'],
   recentLabel: ['最近：', 'Recent:'], busyFolder: ['正在筛选，等这次结束再换文件夹。', 'Sifting is running; switch folders when it finishes.'],
   newFolder: ['这个文件夹还没筛选过。可以直接用一句话 AI 找，或者在左边开始筛选。', 'This folder has not been sifted yet. Search it with AI right away, or start sifting on the left.'],
@@ -347,7 +357,7 @@ async function setInput(path) {
   renderRecent();
   await suggestCsv();
   // the results on the right always follow the chosen folder
-  S.only = null; S.onlyLabel = ''; S.query = ''; $('query').value = ''; S.filter = 'all'; S.active = null; S.ask = null; S.source = null; S.sel = new Set();
+  S.only = null; S.onlyLabel = ''; S.query = ''; $('query').value = ''; S.filter = 'all'; S.active = null; S.ask = null; S.source = null; S.sel = new Set(); S.limit = 400;
   await loadFolder();
   const table = pickDefaultTable();
   if (table) { S.libCsv = table; try { await loadLibrary(); } catch { S.lib = null; renderLibrary(); } }
@@ -522,8 +532,9 @@ function srcParams() {
 }
 async function loadLibrary() {
   if (!S.output && !S.libCsv && !S.source) return;
-  S.lib = await api('library', { ...srcParams(), query: S.only ? '' : S.query, filter: S.filter, only: S.only ? S.only.map(m => m[0]) : null });
-  S.sel = new Set([...(S.sel || [])].filter(id => S.lib.rows.some(r => r.id === id)));
+  S.lib = await api('library', { ...srcParams(), query: S.only ? '' : S.query, filter: S.filter, only: S.only ? S.only.map(m => m[0]) : null, limit: S.limit || 400 });
+  const matchIds = new Set(S.lib.match_ids || S.lib.rows.map(r => r.id));
+  S.sel = new Set([...(S.sel || [])].filter(id => matchIds.has(id)));
   renderNotice();
   if (!S.source) { S.libCsv = S.lib.csv; try { localStorage.setItem('sift.lastCsv', S.lib.csv); } catch { } }
   if (/sift-quick\.csv$/.test(S.lib.csv) && S.lib.rows.some(r => !r.thumb) && S.coversFor !== S.lib.csv) {
@@ -576,7 +587,10 @@ function renderLibrary() {
     el('button', { class: 'chip', type: 'button', 'aria-pressed': String(S.filter === f), disabled: f !== 'all' && !lib.counts[f],
       onclick: guard(async () => { S.filter = f; await loadLibrary(); }) }, t('f_' + f), el('b', { text: lib.counts[f] || 0 }))));
   $('libToolbar').hidden = !lib.rows.length;
-  $('shownCount').textContent = `${t('shown')} ${lib.shown} ${t('of')} ${lib.total} ${t('clips')}` + (S.sel.size ? ` · ${fill('selected', { n: S.sel.size })}` : '');
+  const matched = lib.matched ?? lib.shown;
+  $('shownCount').textContent = (matched < lib.total ? `${fill('matchedOf', { n: matched, total: lib.total })}` : `${lib.total} ${t('clips')}`) + (S.sel.size ? ` · ${fill('selected', { n: S.sel.size })}` : '');
+  $('moreRows').hidden = lib.shown >= matched;
+  $('moreRows').textContent = fill('moreRows', { n: matched - lib.shown });
   $('selAll').textContent = S.sel.size ? t('clearSel') : t('selAll');
   if (!lib.rows.length) {
     $('cards').replaceChildren(el('div', { class: 'empty', style: 'grid-column:1/-1' }, el('h3', { text: t('noMatch') }), el('p', { text: S.query && !S.only ? t('tryAI') : t('noMatchHint') })));
@@ -800,8 +814,17 @@ function renderSmartBar() {
   } else if (S.searching) {
     parts.push(el('span', { class: 'grow', text: fill('smartWorking', { q: S.searching }) }));
   } else if (S.only) {
-    parts.push(el('span', { class: 'grow', text: S.onlyLabel }),
-      el('button', { class: 'btn ghost', type: 'button', text: t('clearSmart'), onclick: guard(async () => { S.only = null; S.onlyLabel = ''; await loadLibrary(); }) }));
+    const notes = [];
+    if (a.kind === 'search' && a.unindexed) notes.push(fill(a.quota ? 'unindexedQuota' : 'unindexed', { n: a.unindexed }));
+    if (a.kind === 'search' && a.engine === 'scan' && a.quota) notes.push(t('scanQuota'));
+    parts.push(el('span', { class: 'grow', text: S.onlyLabel + (notes.length ? ' · ' + notes.join(' · ') : '') }));
+    if (a.kind === 'search' && a.engine === 'index' && a.checked < a.candidates)
+      parts.push(el('button', { class: 'btn', type: 'button', text: fill('searchMore', { n: Math.min(32, a.candidates - a.checked) }),
+        onclick: guard(async () => {
+          S.ask = await api('smart_search', { ...srcParams(), query: a.question, offset: a.checked, key: $('key').value.trim(), ffmpeg: S.ffmpeg });
+          renderSmartBar(); await pollAsk();
+        }) }));
+    parts.push(el('button', { class: 'btn ghost', type: 'button', text: t('clearSmart'), onclick: guard(async () => { S.only = null; S.onlyLabel = ''; await loadLibrary(); }) }));
   }
   bar.hidden = !parts.length; bar.replaceChildren(...parts);
 }
@@ -850,7 +873,7 @@ $('runPill').onclick = () => setMode('run');
 
 $('backFind').onclick = () => setMode('find');
 $('query').addEventListener('focus', () => setMode('find'));
-function targetIds() { return S.sel.size ? [...S.sel] : (S.lib?.rows.map(x => x.id) || []); }
+function targetIds() { return S.sel.size ? [...S.sel] : (S.lib?.match_ids || S.lib?.rows.map(x => x.id) || []); }
 function toggleSel(id, range) {
   const ids = S.lib.rows.map(r => r.id);
   if (range && S.lastSel && ids.includes(S.lastSel)) {
@@ -859,7 +882,8 @@ function toggleSel(id, range) {
   } else if (S.sel.has(id)) S.sel.delete(id); else S.sel.add(id);
   S.lastSel = id; renderLibrary();
 }
-$('selAll').onclick = () => { if (S.sel.size) S.sel.clear(); else S.lib.rows.forEach(r => S.sel.add(r.id)); renderLibrary(); };
+$('selAll').onclick = () => { if (S.sel.size) S.sel.clear(); else (S.lib.match_ids || S.lib.rows.map(r => r.id)).forEach(id => S.sel.add(id)); renderLibrary(); };
+$('moreRows').onclick = guard(async () => { S.limit = (S.limit || 400) + 400; await loadLibrary(); });
 $('toBin').onclick = guard(async () => {
   const ids = targetIds(); if (!ids.length) return;
   const list = (await api('collections', {})).collections;
@@ -876,6 +900,7 @@ function renderNotice() {
   box.hidden = !parts.length; box.replaceChildren(...parts);
 }
 async function openSource(kind, id) {
+  S.limit = 400;
   S.source = kind === 'table' ? null : { kind, id }; S.only = null; S.onlyLabel = ''; S.filter = 'all'; S.sel = new Set(); S.active = null;
   S.query = ''; $('query').value = ''; S.ask = null; S.searchedFor = ''; renderSmartBar?.();
   await loadLibrary(); $('bins').close?.();
@@ -922,6 +947,12 @@ async function pollAsk() {
   S.ask = await api('ask_status', {}); renderSmartBar();
   if (S.ask.status === 'running') { setTimeout(guard(pollAsk), 1500); return; }
   if (S.ask.status === 'error') { toast(S.ask.error); return; }
+  if (S.ask.status === 'confirm_scan') {
+    const a = S.ask;
+    if (!confirm(fill('scanConfirm', { n: a.clips, r: a.requests }))) { S.ask = null; renderSmartBar(); return; }
+    S.ask = await api('smart_search', { ...srcParams(), query: a.question, allow_scan: true, key: $('key').value.trim(), ffmpeg: S.ffmpeg });
+    renderSmartBar(); setTimeout(guard(pollAsk), 800); return;
+  }
   if (S.ask.matches) {
     S.only = S.ask.matches; S.filter = 'all';
     S.onlyLabel = S.ask.kind === 'search' ? fill('smartFound', { q: S.ask.question, n: S.ask.matches.length })
@@ -939,6 +970,15 @@ $('removeShown').onclick = () => removeRecords(targetIds());
 $('copyOut').onclick = guard(async () => {
   const { path } = await api('pick', { kind: 'dest' }); if (!path) return;
   const r = await api('copy', { dest: path, ids: targetIds() }); toast(`${t('copied')} ${r.copied} ${t('clips')}`);
+});
+$('subsOut').onclick = guard(async () => {
+  const ids = targetIds(); if (!ids.length) return;
+  let target = 'beside';
+  if (!confirm(fill('subsWhere', { n: ids.length }))) {
+    const { path } = await api('pick', { kind: 'dest' }); if (!path) return; target = path;
+  }
+  const r = await api('subtitles', { ids, target });
+  toast(fill('subsDone', { n: r.exported }) + (r.missing ? ' · ' + fill('subsMissing', { n: r.missing }) : ''));
 });
 $('exportOut').onclick = guard(async () => {
   const { path } = await api('pick', { kind: 'export' }); if (!path) return;

@@ -33,6 +33,7 @@ STATIC = {
 }
 FILTERS = ("all", "review", "flagged", "highlight", "speech", "broll", "junk", "best_take", "portrait", "landscape", "log", "duplicate", "error")
 MAX_ROWS = 400
+SCAN_CONFIRM = 150   # a full frame scan of more clips than this asks first
 
 
 class Workspace:
@@ -173,7 +174,12 @@ class Workspace:
         wanted = data.get("filter", "all")
         counts = dict.fromkeys(FILTERS, 0)
         out = []
+        matched = []
         media = {}
+        try:
+            limit = max(MAX_ROWS, min(int(data.get("limit") or MAX_ROWS), 20000))
+        except (TypeError, ValueError):
+            limit = MAX_ROWS
         only = data.get("only")
         order = {p: i for i, p in enumerate(only)} if isinstance(only, list) else None
         if order is not None:
@@ -194,7 +200,8 @@ class Workspace:
             haystack = " ".join(str(v) for v in row.values()).casefold()
             if query and not all(term in haystack for term in query):
                 continue
-            if len(out) < MAX_ROWS:
+            matched.append(view["id"])
+            if len(out) < limit:
                 out.append(view)
         with self.lock:
             self.allowed_media = media
@@ -204,6 +211,7 @@ class Workspace:
             meta = {"id": profile["id"], "name": profile["name"], "timeline": bool(profile["timeline_seconds"]),
                     "questions": [question_meta(q) for q in profile["questions"]], "lang": lang}
         result = {"rows": out, "counts": counts, "profile": meta, "total": len(items), "shown": len(out),
+                  "matched": len(matched), "match_ids": matched,
                   "csv": str(path), "missing": missing, "busy": path.is_file() and sources.table_busy(path)}
         if not hint.get("collection") and not hint.get("project"):
             owner = engine.folder_of_tables(path.parent)
@@ -683,6 +691,15 @@ def main(argv=None):
                     result = ws.library(data)
                 elif action == "open":
                     open_path(csv_path(data["output"]))
+                elif action == "subtitles":
+                    with ws.lock:
+                        picked = [(ws.allowed_media[i], ws.library_tables.get(i)) for i in data.get("ids", [])
+                                  if i in ws.allowed_media]
+                    beside = data.get("target") == "beside"
+                    folder = None if beside else Path(str(data.get("target") or "")).expanduser()
+                    if folder is not None and not folder.is_dir():
+                        raise ValueError("not_folder")
+                    result.update(sources.export_subtitles(picked, folder))
                 elif action == "reveal_table":
                     open_path(csv_path(data["output"]), reveal=True)
                 elif action == "reveal":
@@ -703,10 +720,11 @@ def main(argv=None):
                     if ws.ask_state.get("status") == "running":
                         raise ValueError("busy")
                     path, items, pid, _ = ws.library_items(data)
-                    stamp = (str(path), path.stat().st_mtime if path.is_file() else len(items), query)
+                    offset = max(0, int(data.get("offset") or 0))
+                    stamp = (str(path), path.stat().st_mtime if path.is_file() else len(items), query, offset)
+                    earlier = ws.ask_state if offset and ws.ask_state.get("question") == query else {}
                     if stamp in ws.search_cache:
-                        ws.ask_state = {"status": "done", "kind": "search", "question": query,
-                                        "matches": ws.search_cache[stamp], "done": 1, "total": 1}
+                        ws.ask_state = dict(ws.search_cache[stamp])
                         result.update(ws.ask_state)
                     else:
                         key = asker.api_key(data.get("key"))
@@ -715,29 +733,41 @@ def main(argv=None):
                         ws.ask_cancel.clear()
                         ws.ask_state = {"status": "running", "kind": "search", "question": query, "done": 0,
                                         "total": max(1, len(items)), "phase": "index"}
+                        previous = {m[0]: m[1] for m in earlier.get("matches", [])}
 
                         def progress(done, total):
                             ws.ask_state.update(done=done, total=total)
 
                         def search_work():
                             try:
+                                extra = {}
                                 try:
-                                    found = asyncio.run(asker.indexed_search(
-                                        str(path), items, query, lang, key, tools.get("ffmpeg"), progress, ws.ask_cancel.is_set))
-                                    ws.ask_state["engine"] = "index"
-                                except Exception as exc:  # no access to the embedding model: look at every clip instead
-                                    if engine.status_of(exc) not in (400, 401, 403, 404):
+                                    out = asyncio.run(asker.indexed_search(
+                                        str(path), items, query, lang, key, tools.get("ffmpeg"), progress,
+                                        ws.ask_cancel.is_set, offset=offset))
+                                    found = out["matches"]
+                                    extra = {"engine": "index", "checked": out["checked"], "candidates": out["candidates"],
+                                             "unindexed": out["unindexed"], "quota": out["quota"]}
+                                except Exception as exc:  # embedding model unavailable or out of quota: look at every clip
+                                    if engine.status_of(exc) not in (400, 401, 403, 404, 429):
                                         raise
-                                    ws.ask_state.update(phase="scan", done=0, engine="scan")
+                                    if len(items) > SCAN_CONFIRM and not data.get("allow_scan"):
+                                        ws.ask_state.update(status="confirm_scan", clips=len(items),
+                                                            requests=-(-len(items) // asker.VISUAL_BATCH))
+                                        return
+                                    ws.ask_state.update(phase="scan", done=0)
                                     rows = [r for r, _ in items]
                                     found = asyncio.run(asker.smart_search(
                                         rows, query, lang, key, progress, csv_for={r["file_path"]: t for r, t in items},
                                         ffmpeg=tools.get("ffmpeg"), stop=ws.ask_cancel.is_set))
-                                ranked = [[item_id(p), round(v, 3)] for p, v in sorted(found.items(), key=lambda kv: -kv[1])]
-                                if not ws.ask_cancel.is_set():
-                                    ws.search_cache = {stamp: ranked}
+                                    extra = {"engine": "scan", "checked": len(items), "candidates": len(items),
+                                             "quota": engine.status_of(exc) == 429}
+                                merged = {**{p: v for p, v in previous.items()}, **{item_id(p): v for p, v in found.items()}}
+                                ranked = [[i, round(v, 3)] for i, v in sorted(merged.items(), key=lambda kv: -kv[1])]
                                 ws.ask_state.update(status="stopped" if ws.ask_cancel.is_set() else "done",
-                                                    matches=ranked, yes=len(ranked), errors=0)
+                                                    matches=ranked, yes=len(ranked), errors=0, **extra)
+                                if not ws.ask_cancel.is_set():
+                                    ws.search_cache = {stamp: dict(ws.ask_state)}
                             except Exception as exc:
                                 ws.ask_state.update(status="error", error=f"{type(exc).__name__}: {exc}")
 

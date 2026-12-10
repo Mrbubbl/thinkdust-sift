@@ -160,7 +160,7 @@ async def smart_search(rows: list[dict], query: str, lang: str, key: str, on_pro
 
             await asyncio.gather(*(grab(r) for r in missing))
         for r in rows:
-            frames[r["file_path"]] = clip_frames(table_of(r["file_path"]), r["file_path"])
+            frames[r["file_path"]] = clip_frames(table_of(r["file_path"]), r["file_path"], 3)
 
     visual = any(frames.values())
     size = VISUAL_BATCH if visual else SEARCH_BATCH
@@ -386,37 +386,112 @@ async def _embed(client, contents):
     return _norm(list(result.embeddings[0].values))
 
 
-async def build_index(scope: str, items: list, key: str, ffmpeg, on_progress=None, stop=None) -> dict:
-    """items: [(row, table)]. Embeds each clip's cover (plus its text record) once; later searches reuse it."""
+LONG_CLIP = 30.0          # seconds; longer clips get three frames in the index instead of one
+
+
+async def ensure_frames(csv_file: Path, file_path: str, ffmpeg, duration: float | None, slots) -> list[Path]:
+    """Cover, plus for long clips two more frames (near the start and the end), reusing Sift's preview frames."""
+    cover = engine.thumb_path(csv_file, file_path)
+    if not duration and ffmpeg is not None and Path(file_path).is_file():  # unsifted clips: read the length once
+        ffprobe = Path(ffmpeg).with_name(Path(ffmpeg).name.replace("ffmpeg", "ffprobe"))
+        if not ffprobe.is_file():
+            ffprobe = engine.find_tools(None)[0].get("ffprobe")
+        if ffprobe:
+            try:
+                async with slots:
+                    meta, _, _ = await engine.probe(Path(file_path), ffprobe)
+                duration = _float(meta.get("duration_sec"))
+            except Exception:
+                duration = None
+    if not cover.is_file() and ffmpeg is not None:
+        await ensure_cover(csv_file, file_path, ffmpeg, duration, slots)
+    frames = [cover] if cover.is_file() else []
+    if not duration or duration <= LONG_CLIP:
+        return frames
+    source = Path(file_path)
+    reader = lrf_sibling(source) or source
+    for i, share in ((0, 0.12), (2, 0.85)):
+        extra = engine.frame_path(cover, i)
+        if not extra.is_file() and ffmpeg is not None and reader.is_file():
+            async with slots:
+                try:
+                    await engine.make_thumbnail(ffmpeg, reader, duration, extra, at=duration * share)
+                except Exception:
+                    pass
+        if extra.is_file():
+            frames.append(extra)
+    return frames
+
+
+def _rich(row: dict) -> bool:
+    """A row worth a text vector of its own: sifted, transcribed or annotated."""
+    return any(row.get(k) for k in ("analyzed_at", "transcript", "notes", "shot_summary"))
+
+
+def _text_hash(text: str) -> str:
+    import hashlib
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:10]
+
+
+def _vectors(entry: dict) -> tuple[list, list | None]:
+    if not entry:
+        return [], None
+    images = entry.get("img") or ([entry["v"]] if entry.get("v") else [])
+    return images, entry.get("tv")
+
+
+async def build_index(scope: str, items: list, key: str, ffmpeg, on_progress=None, stop=None) -> tuple[dict, dict]:
+    """items: [(row, table)]. Embeds each clip's frames once (three for long clips) and, separately, its text record,
+    which is embedded again whenever it changes (new analysis, a transcript, notes).
+    Returns the index and {"failed", "quota"}: clips that could not be indexed this time are reported, not hidden."""
     from google.genai import types
     index = load_index(scope)
-    todo = [(r, t) for r, t in items if index.get(r["file_path"], {}).get("stamp") != _stamp(r["file_path"])]
+    todo = []
+    for row, table in items:
+        entry = index.get(row["file_path"]) or {}
+        images, text_vec = _vectors(entry)
+        stamp = _stamp(row["file_path"])
+        need_images = not images or entry.get("stamp") != stamp
+        record = row_text(row, 500) if _rich(row) else ""
+        need_text = bool(record) and (entry.get("tx") != _text_hash(record) or text_vec is None)
+        if need_images or need_text:
+            todo.append((row, table, need_images, record if need_text else ""))
+    info = {"failed": 0, "quota": False, "built": 0}
     if not todo:
-        return index
+        return index, info
     done = [0]
     frame_slots, api_slots = asyncio.Semaphore(4), asyncio.Semaphore(4)
 
-    async def one(row, table, client):
+    async def embed(client, contents):
+        return await engine.call_with_retry(lambda: _embed(client, contents), api_slots)
+
+    async def one(row, table, need_images, record, client):
         try:
-            if stop and stop():
+            if (stop and stop()) or info["quota"]:
                 return
-            cover = None
-            frames = clip_frames(table, row["file_path"], 1)
-            if frames:
-                cover = frames[0]
-            elif ffmpeg is not None:
-                cover = await ensure_cover(table, row["file_path"], ffmpeg, _float(row.get("duration_sec")), frame_slots)
-            if cover is None:
-                return
-            contents = [types.Part.from_bytes(data=cover.read_bytes(), mime_type="image/jpeg")]
-            record = row_text(row, 300)
+            path = row["file_path"]
+            entry = dict(index.get(path) or {})
+            if "v" in entry:  # older index: one combined vector
+                entry["img"] = [entry.pop("v")]
+            if need_images:
+                frames = await ensure_frames(table, path, ffmpeg, _float(row.get("duration_sec")), frame_slots)
+                if not frames:
+                    return
+                images = []
+                for frame in frames:
+                    images.append(await embed(client, [types.Part.from_bytes(data=frame.read_bytes(), mime_type="image/jpeg")]))
+                entry.update(img=images, stamp=_stamp(path))
             if record:
-                contents.append(record)
-            vec = await engine.call_with_retry(lambda: _embed(client, contents), api_slots)
-            index[row["file_path"]] = {"stamp": _stamp(row["file_path"]), "v": vec}
+                entry.update(tv=await embed(client, [record]), tx=_text_hash(record))
+            index[path] = entry
+            info["built"] += 1
         except Exception as exc:
-            if engine.status_of(exc) in (401, 403, 404):
+            status = engine.status_of(exc)
+            if status in (400, 401, 403, 404):
                 raise
+            info["failed"] += 1
+            if status == 429:
+                info["quota"] = True
         finally:
             done[0] += 1
             if on_progress:
@@ -425,38 +500,74 @@ async def build_index(scope: str, items: list, key: str, ffmpeg, on_progress=Non
                 save_index(scope, index)
 
     async with make_client(key) as client:
-        await asyncio.gather(*(one(r, t, client) for r, t in todo))
+        await asyncio.gather(*(one(r, t, ni, rec, client) for r, t, ni, rec in todo))
     save_index(scope, index)
-    return index
+    return index, info
+
+
+def _score(qvec, entry) -> float:
+    images, text_vec = _vectors(entry)
+    scores = [sum(a * b for a, b in zip(qvec, v)) for v in images]
+    if text_vec:
+        scores.append(sum(a * b for a, b in zip(qvec, text_vec)))
+    return max(scores) if scores else -1.0
 
 
 async def indexed_search(scope: str, items: list, query: str, lang: str, key: str, ffmpeg,
-                         on_progress=None, stop=None, verify: bool = True) -> dict:
-    """Fast search: rank by the visual index, then let the Decisions model confirm the best candidates."""
-    phase = {"n": 0, "total": len(items) + 1}
+                         on_progress=None, stop=None, verify: bool = True, offset: int = 0) -> dict:
+    """Rank every clip by the visual index, then let the Decisions model confirm a batch of the best candidates.
 
-    def step(done, total):
-        if on_progress:
-            on_progress(done, total)
-
-    index = await build_index(scope, items, key, ffmpeg, step, stop)
+    Returns {"matches": {file_path: score}, "checked": candidates confirmed so far, "candidates": clips above the floor,
+    "unindexed": clips not in the index (left out of this search), "quota": embedding quota ran out}.
+    Call again with offset=checked to confirm the next batch ("find more")."""
+    index, info = await build_index(scope, items, key, ffmpeg, on_progress, stop)
     async with make_client(key) as client:
         qvec = await engine.call_with_retry(lambda: _embed(client, [query]), asyncio.Semaphore(1))
-    ranked = []
+    ranked, unindexed = [], 0
     for row, table in items:
         entry = index.get(row["file_path"])
-        if entry:
-            score = sum(a * b for a, b in zip(qvec, entry["v"]))
-            if score >= INDEX_MIN_SCORE:
-                ranked.append((score, row, table))
+        if not entry:
+            unindexed += 1
+            continue
+        score = _score(qvec, entry)
+        if score >= INDEX_MIN_SCORE:
+            ranked.append((score, row, table))
     ranked.sort(key=lambda x: -x[0])
-    top = ranked[:VERIFY_TOP]
+    top = ranked[offset:offset + VERIFY_TOP]
+    out = {"checked": offset + len(top), "candidates": len(ranked), "unindexed": unindexed, "quota": info["quota"]}
     if not verify or not top:
-        return {r["file_path"]: s for s, r, _ in top}
+        out["matches"] = {r["file_path"]: s for s, r, _ in top} if not verify else {}
+        return out  # nothing (more) to confirm
     frames_for = {r["file_path"]: t for _, r, t in top}
-    checked = await smart_search([r for _, r, _ in top], query, lang, key, None,
-                                 csv_for=frames_for, ffmpeg=ffmpeg, stop=stop)
-    return checked
+    out["matches"] = await smart_search([r for _, r, _ in top], query, lang, key, None,
+                                        csv_for=frames_for, ffmpeg=ffmpeg, stop=stop)
+    return out
+
+
+def rename_in_indexes(moves: dict) -> int:
+    """After relinking: carry index entries over to the files' new paths (no need to embed them again)."""
+    folder = engine.USER_HOME / "index"
+    changed = 0
+    if not moves or not folder.is_dir():
+        return 0
+    for file in folder.glob("*.json"):
+        try:
+            index = json.loads(file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        hit = False
+        for old, new in moves.items():
+            if old in index:
+                entry = index.pop(old)
+                entry["stamp"] = _stamp(new)
+                index[new] = entry
+                hit = True
+                changed += 1
+        if hit:
+            tmp = file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(index), encoding="utf-8")
+            tmp.replace(file)
+    return changed
 
 
 __all__ = ["api_key", "smart_search", "ask_videos", "write_answers", "ask_columns", "parse_cell", "row_text"]

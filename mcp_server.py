@@ -42,6 +42,7 @@ TOOLS = [
          "depth": {"type": "string", "enum": list(engine.DEPTHS)},
          "limit": {"type": "integer", "description": "At most this many new clips (0 = all)"},
          "output_csv": {"type": "string"}, "labels": {"type": "string", "enum": ["zh", "en"]},
+         "transcribe": {"type": "boolean", "description": "Transcribe speech locally with faster-whisper (adds transcripts and subtitles; also fills them in for clips sifted earlier)"},
          "concurrency": {"type": "integer"}, "wait_seconds": {"type": "number", "description": "Wait up to this long for a short run"}}}},
     {"name": "sift_status",
      "description": "Progress or result of a background job (run, search, ask). Without job_id lists all jobs. wait_seconds (max 50) waits for it to finish.",
@@ -50,9 +51,12 @@ TOOLS = [
      "inputSchema": {"type": "object", "required": ["job_id"], "properties": {"job_id": {"type": "string"}}}},
     {"name": "sift_search",
      "description": ("Find clips by describing the shot in plain words (e.g. 'walking on a snowy mountain'). Works on a whole folder even before "
-                     "sifting: it looks at a frame of every clip (visual index, then Gemini checks the best matches). Returns files, scores, covers, time ranges."),
+                     "sifting: it looks at frames of every clip plus its text and transcript (visual index), then Gemini checks the 32 best "
+                     "candidates. If more_available is true, call again with offset=checked_candidates to check the next 32. "
+                     "Returns files, scores, covers, time ranges."),
      "inputSchema": {"type": "object", "required": ["query"], "properties": {
          "query": {"type": "string"}, "folder": {"type": "string"}, "csv": {"type": "string"}, "collection": {"type": "string"},
+         "offset": {"type": "integer"}, "allow_full_scan": {"type": "boolean"},
          "limit": {"type": "integer"}, "lang": {"type": "string", "enum": ["zh", "en"]}, "wait_seconds": {"type": "number"}}}},
     {"name": "sift_ask",
      "description": ("Ask one new yes/no question about specific clips; Gemini watches each clip again (slow, uses more quota). "
@@ -73,10 +77,13 @@ TOOLS = [
          "action": {"type": "string", "enum": ["list", "create", "add", "remove", "delete"]}, "id": {"type": "string"},
          "name": {"type": "string"}, "files": {"type": "array", "items": {"type": "string"}}}}},
     {"name": "sift_export",
-     "description": "Export a table or a collection for DaVinci Resolve (metadata CSV) or Premiere Pro (FCP7 XML with markers).",
+     "description": ("Export a table or a collection for DaVinci Resolve (metadata CSV), Premiere Pro (FCP7 XML with markers), "
+                     "or subtitles: format srt writes <video name>.srt for each clip with a timed transcript, into output (a folder) "
+                     "or next to each video when output is omitted. files limits it to some clips."),
      "inputSchema": {"type": "object", "required": ["format"], "properties": {
          "csv": {"type": "string"}, "collection": {"type": "string"},
-         "format": {"type": "string", "enum": list(export_nle.FORMATS)}, "output": {"type": "string"}}}},
+         "format": {"type": "string", "enum": list(export_nle.FORMATS) + ["srt"]}, "output": {"type": "string"},
+         "files": {"type": "array", "items": {"type": "string"}}}}},
     {"name": "sift_open",
      "description": "Show a table, folder or collection in the Sift app for the user to look at (starts the app if needed).",
      "inputSchema": {"type": "object", "properties": {
@@ -138,6 +145,8 @@ def tool_run(args):
             "--concurrency", str(args.get("concurrency") or 2), "--output-csv", str(output)]
     if args.get("limit"):
         argv += ["--limit", str(int(args["limit"]))]
+    if args.get("transcribe"):
+        argv.append("--whisper")
 
     def work(job):
         def event(kind, data):
@@ -233,18 +242,28 @@ def tool_search(args):
 
     def work(job):
         progress = lambda done, total: job["progress"].update(done=done, total=total)
+        notes = {}
         try:
-            found = asyncio.run(ask.indexed_search(scope, items, query, args.get("lang") or "zh", key, tools.get("ffmpeg"),
-                                                   progress, job["cancel"].is_set))
+            out = asyncio.run(ask.indexed_search(scope, items, query, args.get("lang") or "zh", key, tools.get("ffmpeg"),
+                                                 progress, job["cancel"].is_set, offset=int(args.get("offset") or 0)))
+            found = out["matches"]
+            notes = {"checked_candidates": out["checked"], "candidates": out["candidates"],
+                     "more_available": out["checked"] < out["candidates"], "not_indexed": out["unindexed"]}
+            if out["quota"]:
+                notes["note"] = "Embedding quota ran out; clips not indexed yet were left out. Search again later."
         except Exception as exc:
-            if engine.status_of(exc) not in (400, 401, 403, 404):
+            if engine.status_of(exc) not in (400, 401, 403, 404, 429):
                 raise
+            if len(items) > 150 and not args.get("allow_full_scan"):
+                raise RuntimeError(f"The visual index is unavailable; a full scan would look at {len(items)} clips "
+                                   f"(~{-(-len(items) // ask.VISUAL_BATCH)} requests). Ask the user, then pass allow_full_scan=true.")
             found = asyncio.run(ask.smart_search([r for r, _ in items], query, args.get("lang") or "zh", key, progress,
                                                  csv_for={r["file_path"]: t for r, t in items}, ffmpeg=tools.get("ffmpeg"),
                                                  stop=job["cancel"].is_set))
         table_of = {r["file_path"]: (r, t) for r, t in items}
         ranked = sorted(found.items(), key=lambda kv: -kv[1])[:limit]
-        return {"query": query, "matched": len(found), "clips": [_clip(*table_of[p], s) for p, s in ranked if p in table_of]}
+        return {"query": query, "matched": len(found), **notes,
+                "clips": [_clip(*table_of[p], s) for p, s in ranked if p in table_of]}
 
     job = _job("search", work, query=query, clips_in_scope=len(items))
     return _public(job, wait=float(args.get("wait_seconds") or 45))
@@ -336,6 +355,21 @@ def tool_query(args):
 
 
 def tool_export(args):
+    if args.get("format") == "srt":
+        if args.get("collection"):
+            _, items = sources.collection_items(args["collection"])
+        else:
+            table = Path(args["csv"]).expanduser()
+            items = [(r, table) for r in engine.read_catalog(table)[1]]
+        wanted = set(args.get("files") or [])
+        picked = [(r["file_path"], t) for r, t in items if not wanted or r["file_path"] in wanted]
+        folder = Path(args["output"]).expanduser() if args.get("output") else None
+        if folder is not None:
+            folder.mkdir(parents=True, exist_ok=True)
+        result = sources.export_subtitles(picked, folder)
+        if result["missing"]:
+            result["note"] = "Clips without timed transcripts: run sift_run again with transcription to create them."
+        return result
     if args.get("collection"):
         path = sources.collection_csv(args["collection"])
     else:

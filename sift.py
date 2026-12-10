@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from pathlib import Path, PureWindowsPath
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 if getattr(sys, "frozen", False):  # packaged app: resources unpacked by PyInstaller, settings next to the exe
     HERE = Path(getattr(sys, "_MEIPASS", Path(sys.executable).parent))
     APP_DIR = Path(sys.executable).resolve().parent
@@ -683,6 +683,22 @@ def thumb_path(csv_path: Path, video_key: str) -> Path:
     return thumb_dir(csv_path) / f"{digest}.jpg"
 
 
+def subs_path(csv_path: Path, video_key: str) -> Path:
+    """Timed transcript (SRT) of a clip, kept with the table's preview pictures."""
+    return thumb_path(csv_path, video_key).with_suffix(".srt")
+
+
+def srt_text(segments: list) -> str:
+    def stamp(t):
+        ms = int(round(max(0.0, float(t)) * 1000))
+        return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+    blocks = []
+    for n, (start, end, text) in enumerate(segments, 1):
+        end = max(float(end), float(start) + 0.3)
+        blocks.append(f"{n}\n{stamp(start)} --> {stamp(end)}\n{text.strip()}\n")
+    return "\n".join(blocks)
+
+
 async def make_thumbnail(ffmpeg: Path, source: Path, duration: float, target: Path, *, at=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     await media_command(
@@ -1236,13 +1252,14 @@ for line in sys.stdin:
                     model = WhisperModel("small", device=device, compute_type="float16" if device == "cuda" else "int8")
                 segments, _ = model.transcribe(req["path"], task="transcribe", language=req.get("language"),
                                                multilingual=bool(req.get("multilingual")), vad_filter=vad)
-                text = " ".join(t for s in segments if (t := s.text.strip()))
+                parts = [[round(s.start, 2), round(s.end, 2), t] for s in segments if (t := s.text.strip())]
+                text = " ".join(p[2] for p in parts)
                 break
             except RuntimeError:
                 if device == "cpu" or attempt:
                     raise
                 model, device = None, "cpu"
-        res = {"ok": True, "text": text, "device": device}
+        res = {"ok": True, "text": text, "segments": parts, "device": device}
     except Exception as exc:
         res = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     out.write(json.dumps(res, ensure_ascii=False) + "\n")
@@ -1362,9 +1379,10 @@ class Whisper:
         reply = json.loads(line)
         if not reply.get("ok"):
             raise RuntimeError(reply.get("error") or "转写失败")
-        return reply.get("text", "")
+        return reply.get("text", ""), reply.get("segments") or []
 
-    def transcribe_sync(self, proxy: Path, language, multilingual) -> str:
+    def transcribe_sync(self, proxy: Path, language, multilingual) -> tuple[str, list]:
+        """Text plus timed segments [[start, end, text], ...] (seconds from the start of the clip)."""
         if self.external:
             return self._external_sync(proxy, language, multilingual)
         from faster_whisper import WhisperModel
@@ -1382,14 +1400,15 @@ class Whisper:
                     self.model = WhisperModel("small", device=self.device, compute_type=compute)
                 segments, _ = self.model.transcribe(str(proxy), task="transcribe", language=language,
                                                     multilingual=multilingual, vad_filter=_has_onnxruntime())
-                return " ".join(t for segment in segments if (t := segment.text.strip()))
+                parts = [[round(x.start, 2), round(x.end, 2), t] for x in segments if (t := x.text.strip())]
+                return " ".join(p[2] for p in parts), parts
             except RuntimeError as exc:
                 if self.device == "cpu":
                     raise
                 self.model, self.device = None, "cpu"
                 self.notify(f"Whisper GPU 失败，改用 CPU：{exc}")
 
-    async def transcribe(self, proxy: Path, language, multilingual) -> str:
+    async def transcribe(self, proxy: Path, language, multilingual) -> tuple[str, list]:
         async with self.lock:
             task = asyncio.create_task(asyncio.to_thread(self.transcribe_sync, proxy, language, multilingual))
             try:
@@ -1755,15 +1774,22 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
 
     speech_state = {"failures": 0, "told": False}
 
-    async def safe_transcribe(proxy, language, multilingual) -> str:
+    async def safe_transcribe(proxy, language, multilingual, video_key: str | None = None) -> str:
         """A transcription problem never fails the clip: it is reported once, and after three failures in a row
         transcription is switched off for the rest of the run."""
         nonlocal whisper
         if whisper is None:
             return ""
         try:
-            text = await whisper.transcribe(proxy, language, multilingual)
+            text, segments = await whisper.transcribe(proxy, language, multilingual)
             speech_state["failures"] = 0
+            if video_key and segments:
+                try:
+                    target = subs_path(args.output_csv, video_key)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(srt_text(segments), encoding="utf-8")
+                except OSError:
+                    pass
             return text.strip() or NO_SPEECH  # marks the clip as done, so it is not transcribed again
         except Exception as exc:
             speech_state["failures"] += 1
@@ -1782,21 +1808,24 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
         rows = catalog.rows()
         todo = []
         for row in rows:
-            if row.get("transcript") or row.get("duplicate_of") or str(row.get("audio_channels", "")).strip() in ("", "0"):
+            if row.get("duplicate_of") or str(row.get("audio_channels", "")).strip() in ("", "0"):
                 continue
+            has_text = bool(row.get("transcript"))
+            if has_text and (row["transcript"] == NO_SPEECH or subs_path(args.output_csv, row["file_path"]).is_file()):
+                continue  # done; a transcript without timing (older Sift) is redone once to get subtitles
             if not Path(row["file_path"]).is_file() or not speech_language(profile, row)[0]:
                 continue
             todo.append(row)
         if not todo:
             return
-        notice(f"给之前筛过的 {len(todo)} 条补上语音转写…")
+        notice(f"给之前筛过的 {len(todo)} 条补上语音转写和字幕时间…")
         emit("stage", path="", name=f"补转写 {len(todo)} 条", stage="transcribe", fraction=None)
         filled = 0
         for row in todo:
             if whisper is None:
                 break
             speech, language, multilingual = speech_language(profile, row)
-            text = await safe_transcribe(Path(row["file_path"]), language, multilingual)
+            text = await safe_transcribe(Path(row["file_path"]), language, multilingual, row["file_path"])
             if text:
                 row["transcript"] = text
                 filled += 1
@@ -1951,7 +1980,7 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
             local_transcript_attempted = bool(frame_interval and whisper is not None and has_audio and not lite)
             if local_transcript_attempted:
                 stage("transcribe")
-                row["transcript"] = await safe_transcribe(proxy, None, True)
+                row["transcript"] = await safe_transcribe(proxy, None, True, row["file_path"])
             answers = await decide(profile, decider, proxy, duration, has_audio, tools["ffmpeg"], media_slots,
                                    lang, notice, stage if on_event else None, depth=args.depth, context=context,
                                    frame_interval=frame_interval, transcript=row.get("transcript", ""))
@@ -1960,7 +1989,7 @@ async def run_catalog(args, profile, client, tools, catalog: Catalog, api_key: s
                 speech, language, multilingual = speech_language(profile, row)
                 if speech:
                     stage("transcribe")
-                    row["transcript"] = await safe_transcribe(proxy, language, multilingual)
+                    row["transcript"] = await safe_transcribe(proxy, language, multilingual, row["file_path"])
             return row
         finally:
             shutil.rmtree(temporary, ignore_errors=True)

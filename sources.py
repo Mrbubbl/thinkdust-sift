@@ -217,7 +217,7 @@ def project_delete(pid: str):
 
 
 # ---------------------------------------------------------------- relink moved footage
-def _relink_one(table: Path, folder: Path, by_name: dict) -> tuple[int, int]:
+def _relink_one(table: Path, folder: Path, by_name: dict, moves: dict | None = None) -> tuple[int, int]:
     columns, rows = engine.read_catalog(table)
     missing = [r for r in rows if not Path(r["file_path"]).is_file()]
     fixed = 0
@@ -243,12 +243,34 @@ def _relink_one(table: Path, folder: Path, by_name: dict) -> tuple[int, int]:
                         source.replace(target)
                     except OSError:
                         pass
+            if moves is not None:
+                moves[row["file_path"]] = str(candidate)
             row["file_path"] = str(candidate)
+            if "source_folder" in row:
+                row["source_folder"] = engine.source_folder(str(candidate))
             fixed += 1
             break
     if fixed:
         engine.write_catalog(table, columns, rows)
     return len(missing), fixed
+
+
+def _relink_collections(moves: dict) -> int:
+    """Collections keep file paths: point them at the clips' new places too."""
+    if not moves:
+        return 0
+    data = collections()
+    changed = 0
+    for item in data:
+        new_items = []
+        for path in item.get("items", []):
+            if path in moves:
+                changed += 1
+            new_items.append(moves.get(path, path))
+        item["items"] = list(dict.fromkeys(new_items))
+    if changed:
+        _save("collections.json", data)
+    return changed
 
 
 def _old_roots(table: Path) -> set[Path]:
@@ -280,7 +302,8 @@ def relink(table: Path, folder: Path) -> dict:
     for video in engine.scan_videos(folder, lambda exc: None):
         by_name.setdefault(video.name.casefold(), []).append(video)
     roots = _old_roots(table)
-    missing, fixed = _relink_one(table, folder, by_name)
+    moves: dict[str, str] = {}
+    missing, fixed = _relink_one(table, folder, by_name, moves)
     siblings = {str(p.resolve()): p for p in folder_tables(table.parent)}
     for root in roots:
         siblings.update({str(p.resolve()): p for p in folder_tables(engine.table_dir(root))})
@@ -288,10 +311,16 @@ def relink(table: Path, folder: Path) -> dict:
     for sibling in siblings.values():
         if sibling.resolve() != table.resolve() and not table_busy(sibling):
             try:
-                others += _relink_one(sibling, folder, by_name)[1]
+                others += _relink_one(sibling, folder, by_name, moves)[1]
             except Exception:
                 continue
-    result = {"missing": missing, "fixed": fixed, "other_tables_fixed": others}
+    result = {"missing": missing, "fixed": fixed, "other_tables_fixed": others,
+              "collections_fixed": _relink_collections(moves)}
+    try:
+        import ask
+        result["index_moved"] = ask.rename_in_indexes(moves)
+    except Exception:
+        pass
     new_dir = engine.table_dir(folder)
     for root in roots:
         old_dir = engine.table_dir(root)
@@ -321,3 +350,28 @@ def estimate(folder: Path, table: Path | None, depth: str) -> dict:
     per = REQUESTS_PER_CLIP.get(depth, 2)
     return {"videos": len(videos), "done": len(videos) - new, "new": new, "requests": new * per,
             "minutes": round(new * SECONDS_PER_CLIP.get(depth, 12) / 2 / 60, 1)}
+
+
+# ---------------------------------------------------------------- subtitles
+def export_subtitles(picked: list, folder: Path | None) -> dict:
+    """picked: [(video path, table)]. Writes <video name>.srt beside each video (folder None) or into folder.
+    Clips without timed subtitles are counted: transcribing them again (speech on) creates the timing."""
+    written, missing, names = 0, 0, {}
+    for video, table in picked:
+        video = Path(video)
+        source = engine.subs_path(Path(table), str(video)) if table else None
+        if source is None or not source.is_file():
+            missing += 1
+            continue
+        target_dir = video.parent if folder is None else folder
+        stem = video.stem
+        if folder is not None:  # two clips with the same name from different folders
+            names[stem] = names.get(stem, 0) + 1
+            if names[stem] > 1:
+                stem = f"{stem}-{names[stem]}"
+        try:
+            (target_dir / f"{stem}.srt").write_text(source.read_text(encoding="utf-8"), encoding="utf-8-sig")
+            written += 1
+        except OSError:
+            missing += 1
+    return {"exported": written, "missing": missing}

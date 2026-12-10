@@ -217,6 +217,9 @@ rl = post("relink", {"output": str(A2 / "sift-general.csv"), "folder": str(A2)})
 lib = post("library", {"output": str(A2 / "sift-general.csv")})
 check("relink fixes paths", rl.get("fixed") == 2 and lib.get("missing") == 0, (rl, lib.get("missing")))
 check("relink keeps the covers", all(r.get("thumb") for r in lib["rows"]), [r.get("thumb") for r in lib["rows"]])
+_, relinked = engine.read_catalog(A2 / "sift-general.csv")
+check("relink updates the folder column too", all(r["source_folder"] == engine.source_folder(r["file_path"]) for r in relinked),
+      [r["source_folder"] for r in relinked])
 libQ2 = post("library", {"output": str(engine.table_dir(A2) / "sift-quick.csv")})
 check("relink also fixes the folder's other tables", libQ2.get("missing") == 0, libQ2.get("missing"))
 
@@ -254,11 +257,15 @@ for i, color in enumerate(["khaki", "salmon"]):
 post("start", {"input": str(J), "output": "", "profile": "general", "depth": "lite", "labels": "zh"})
 wait_run()
 old_table = engine.default_table(J, "general")
+libJ = post("library", {"output": str(engine.default_table(J, "general"))})
+colJ = post("collection_save", {"name": "J picks", "ids": [libJ["rows"][0]["id"]]})
 J2 = FX / "J-renamed"
 shutil.move(str(J), str(J2))
 rl = post("relink", {"output": str(old_table), "folder": str(J2)})
 check("relink moves central tables to the renamed folder", rl.get("fixed") == 2 and rl.get("table") == str(engine.table_dir(J2) / "sift-general.csv")
       and engine.folder_of_tables(engine.table_dir(J2)) == J2.resolve(), rl)
+libCJ = post("library", {"collection": colJ["id"]})
+check("relink also updates collections", rl.get("collections_fixed") == 1 and libCJ.get("missing") == 0 and libCJ["total"] == 1, (rl, libCJ.get("missing")))
 
 # quota: stops early, resumable
 D = FX / "D"
@@ -296,7 +303,7 @@ site = next((stub / "lib").glob("python3*/site-packages")) if (stub / "lib").is_
     "    def transcribe(self, path, **k):\n"
     "        av.open(path, mode='r', metadata_errors='ignore')\n"
     "        if os.environ.get('STUB_WHISPER_BROKEN'): raise RuntimeError('model files are damaged')\n"
-    "        return [SimpleNamespace(text='在雪山上散步')], None\n", encoding="utf-8")
+    "        return [SimpleNamespace(start=0.0, end=1.5, text='在雪山上散步')], None\n", encoding="utf-8")
 stub_python = stub / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 os.environ["SIFT_WHISPER_PYTHON"] = str(stub_python)
 engine._EXTERNAL_PYTHON.clear()  # forget the earlier "not installed" answer, as a restart would
@@ -331,6 +338,16 @@ _, rows = engine.read_catalog(engine.default_table(H, "privacy"))
 check("re-run fills in transcripts of clips sifted earlier", len(rows) == 3 and all(r.get("transcript") == "在雪山上散步" for r in rows),
       (st.get("status"), [r.get("transcript") for r in rows], st.get("log", [])[-4:]))
 check("other columns kept when filling in", all(r.get("fingerprint") and r.get("analyzed_at") for r in rows))
+h_table = engine.default_table(H, "privacy")
+check("timed subtitles saved with the table", all(engine.subs_path(h_table, r["file_path"]).is_file() for r in rows))
+libH = post("library", {"output": str(h_table)})
+subs_dir = WORK / "subs"
+subs_dir.mkdir()
+r = post("subtitles", {"ids": [x["id"] for x in libH["rows"]], "target": str(subs_dir)})
+srt = (subs_dir / "room0.srt").read_text(encoding="utf-8-sig") if (subs_dir / "room0.srt").is_file() else ""
+check("export subtitles to a folder", r.get("exported") == 3 and "00:00:00,000 --> 00:00:01,500" in srt and "在雪山上散步" in srt, (r, srt[:80]))
+r = post("subtitles", {"ids": [libH["rows"][0]["id"]], "target": "beside"})
+check("export subtitles next to the video", r.get("exported") == 1 and any(H.glob("*.srt")), r)
 
 G = FX / "G"
 for i, color in enumerate(["teal", "maroon", "lime", "silver"]):
@@ -353,6 +370,73 @@ check("music with Mandarin heard is transcribed", engine.speech_language(general
 check("'other language' is transcribed", engine.speech_language(general, {"audio": "环境声", "language": "其他语言"})[0] is True)
 check("no voice heard is skipped", engine.speech_language(general, {"audio": "音乐为主", "language": "无人声"})[0] is False)
 check("a template that never asks about voices still transcribes", engine.speech_language(privacy, {})[0] is True)
+
+# large libraries: show more, select everything that matches
+workspace.MAX_ROWS = 2
+libA = post("library", {"output": str(A2 / "sift-general.csv")})
+check("library pages large tables", libA["shown"] == 2 and libA["matched"] == libA["total"] and len(libA["match_ids"]) == libA["total"],
+      {k: libA.get(k) for k in ("shown", "matched", "total")})
+libA = post("library", {"output": str(A2 / "sift-general.csv"), "limit": 10})
+check("show more", libA["shown"] == libA["matched"])
+workspace.MAX_ROWS = 400
+
+# search: frames of long clips, find more, quota, full-scan guard
+S_ = FX / "S"
+make_video(S_ / "white_a.mp4", "white")
+make_video(S_ / "white_b.mp4", "#f8f8f8")
+make_video(S_ / "night.mp4", "black")
+long_clip = S_ / "trail_long.mp4"  # dark for 25 s, then 15 s of white: the cover (at 1/3) is dark
+subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=25", "-f", "lavfi",
+                "-i", "color=c=white:s=320x240:d=15", "-filter_complex", "[0][1]concat=n=2:v=1", "-c:v", "libx264",
+                "-pix_fmt", "yuv420p", str(long_clip)], check=True)
+qS = post("quick_index", {"input": str(S_)})
+libS = post("library", {"output": qS["output"]})
+ids = {r["name"]: r["id"] for r in libS["rows"]}
+post("smart_search", {"output": qS["output"], "query": "snowy white mountain"})
+done = wait_ask()
+found = [m[0] for m in done.get("matches", [])]
+check("long clip found by a frame near its end", ids.get("trail_long.mp4") in found, (done.get("matches"), ids))
+check("search reports how many candidates were checked", done.get("checked") == done.get("candidates") == 3, done)
+import ask as asker  # noqa: E402
+asker.VERIFY_TOP = 1
+post("smart_search", {"output": qS["output"], "query": "white snow field"})
+first = wait_ask()
+check("first batch checks one candidate", first.get("checked") == 1 and first.get("candidates") == 3 and len(first["matches"]) == 1, first)
+post("smart_search", {"output": qS["output"], "query": "white snow field", "offset": 1})
+second = wait_ask()
+check("find more checks the next batch and keeps earlier matches", second.get("checked") == 2 and len(second["matches"]) == 2, second)
+asker.VERIFY_TOP = 32
+make_video(S_ / "white_c.mp4", "#fbfbfb")
+os.environ["FAKE_GEMINI_FAIL"] = "embedquota"
+post("smart_search", {"output": post("quick_index", {"input": str(S_)})["output"], "query": "snow again"})
+quota = wait_ask()
+os.environ.pop("FAKE_GEMINI_FAIL")
+check("clips left out by the quota are reported", quota.get("status") == "done" and quota.get("unindexed") == 1 and quota.get("quota") is True, quota)
+os.environ["FAKE_GEMINI_FAIL"] = "embedquota_all"
+post("smart_search", {"output": qS["output"], "query": "snow once more"})
+allq = wait_ask()
+os.environ.pop("FAKE_GEMINI_FAIL")
+check("no embedding quota at all: falls back to looking at frames", allq.get("status") == "done" and allq.get("engine") == "scan" and allq.get("quota") is True, allq)
+workspace.SCAN_CONFIRM = 2
+os.environ["FAKE_GEMINI_FAIL"] = "embed"
+post("smart_search", {"output": qS["output"], "query": "anything white snow"})
+guard_state = wait_ask()
+check("a large full scan asks first", guard_state.get("status") == "confirm_scan" and guard_state.get("clips") == 5, guard_state)
+post("smart_search", {"output": qS["output"], "query": "anything white snow", "allow_scan": True})
+scan = wait_ask()
+os.environ.pop("FAKE_GEMINI_FAIL")
+workspace.SCAN_CONFIRM = 150
+check("…and scans when allowed", scan.get("status") == "done" and scan.get("engine") == "scan" and len(scan["matches"]) == 4, scan)
+idx = json.loads(asker.index_file(str(Path(post("library", {"output": str(engine.default_table(H, "privacy"))})["csv"]))).read_text()) \
+    if False else None
+post("smart_search", {"output": str(engine.default_table(H, "privacy")), "query": "雪山 transcript"})
+wait_ask()
+hidx = asker.load_index(str(engine.default_table(H, "privacy").resolve()))
+check("sifted, transcribed clips get a text vector", hidx and all(e.get("tv") for e in hidx.values()), list(hidx.values())[:1] and list(list(hidx.values())[0].keys()))
+before_embed = fake_gemini.CALLS["embed"]
+post("smart_search", {"output": str(engine.default_table(H, "privacy")), "query": "雪山 again"})
+wait_ask()
+check("an unchanged index is reused (only the query is embedded)", fake_gemini.CALLS["embed"] == before_embed + 1, fake_gemini.CALLS["embed"] - before_embed)
 
 # agents
 at = post("agent_test")
@@ -451,7 +535,8 @@ if "--ui" in sys.argv:
                 page.locator("#selAll").click()
                 page.fill("#query", "在雪山散步的镜头")
                 page.click("#aiSearch")
-                page.wait_for_function("() => !document.querySelector('#smartBar')?.textContent.match(/…|\\.\\.\\./)", timeout=30000)
+                page.wait_for_function("() => document.querySelector('#smartBar .bar')", timeout=15000)
+                page.wait_for_function("() => !document.querySelector('#smartBar .bar')", timeout=90000)
                 time.sleep(1.5)
                 page.screenshot(path=str(shots / "desktop-search.png"))
                 check("AI search shows the snowy clip", page.locator(".cardwrap").count() == 1 and "snow_walk" in page.locator(".cardwrap").first.inner_html(),

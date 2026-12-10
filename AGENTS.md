@@ -11,13 +11,13 @@ This folder is a self-contained tool. Codex, Antigravity, Claude Code and simila
 | `sift_folder` | Start here: how many videos a folder holds and which result tables exist |
 | `sift_templates` | Scenario templates and the questions asked at each depth |
 | `sift_estimate` | New clips, Gemini requests and minutes a run would take — ask the user before large runs |
-| `sift_run` | Start sifting in the background; returns a `job_id` immediately |
+| `sift_run` | Start sifting in the background; returns a `job_id` immediately. `transcribe: true` adds local speech transcripts and subtitles |
 | `sift_status` / `sift_cancel` | Progress or result of a background job (`wait_seconds` up to 50); stop it |
-| `sift_search` | Describe a shot in plain words; works on a whole folder even before sifting (visual index + Gemini check) |
+| `sift_search` | Describe a shot in plain words; works on a whole folder even before sifting (visual index of frames, text and transcripts + Gemini check of the best 32). If `more_available`, call again with `offset` |
 | `sift_ask` | One new yes/no question about specific clips (Gemini watches them again; keep it small) |
 | `sift_query` | Read results without calling Gemini: `filter`, `search`, `limit`; by `csv` or whole `folder` |
 | `sift_collection` | Collections of picked clips on this computer: `list`, `create`, `add`, `remove`, `delete` |
-| `sift_export` | DaVinci Resolve metadata CSV or Premiere Pro XML with markers, from a table or a collection |
+| `sift_export` | DaVinci Resolve metadata CSV, Premiere Pro XML with markers, or `srt` subtitles (next to each video or into a folder), from a table or a collection |
 | `sift_open` | Show a folder, table or collection in the Sift app for the user |
 
 Setup for each agent is in [docs/agents.md](docs/agents.md).

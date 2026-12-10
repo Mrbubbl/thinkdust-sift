@@ -451,3 +451,6 @@ footer a { color: inherit; }
 .lib-where .linkish { background: none; border: 0; padding: 0; color: var(--ink); text-decoration: underline; cursor: pointer; font: inherit; }
 .path-line { font-size: 13px; word-break: break-all; margin: 6px 0; }
 .row-btns { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.more-row { display: flex; justify-content: center; margin: 18px 0 6px; }
+.more-row .btn[hidden] { display: none; }
