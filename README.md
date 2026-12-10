@@ -4,7 +4,7 @@
 
 **Know which clips are usable minutes after you shoot.** Sift runs a checklist of closed questions over every video in a folder, such as "is it out of focus?", "is a licence plate readable?" or "what kind of shot is this?", and writes the answers to a spreadsheet with a confidence for each one. Clips the model is unsure about go to a review queue so a person can confirm them.
 
-Made by [ThinkDust AI](https://thinkdustai.com). Free and open source (MIT).
+Made by [ThinkDust AI](https://thinkdustai.com). Free and open source (MIT). Website and downloads: **[thinkdustai.com/sift](https://thinkdustai.com/sift/)**
 
 [中文说明](README.zh-CN.md)
 

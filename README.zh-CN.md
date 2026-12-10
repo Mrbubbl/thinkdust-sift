@@ -4,7 +4,7 @@
 
 **拍完几分钟，就知道哪些素材能用。** Sift 会拿一份问题清单，逐条判断文件夹里的每一段视频，比如“有没有失焦”“能不能看清车牌”“这是什么镜头”，再把答案和每个答案的把握程度写进表格。模型把握不大的，会放进复核队列，由人来确认。
 
-由 [ThinkDust AI](https://thinkdustai.com) 开发，免费开源（MIT 许可）。
+由 [ThinkDust AI](https://thinkdustai.com) 开发，免费开源（MIT 许可）。官网与下载：**[thinkdustai.com/sift](https://thinkdustai.com/sift/)**
 
 [English](README.md)
 
