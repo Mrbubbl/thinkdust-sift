@@ -8,7 +8,15 @@ Made by [ThinkDust AI](https://thinkdustai.com). Free and open source (MIT).
 
 [中文说明](README.zh-CN.md)
 
-![Sift sifting a folder](assets/preview-run.png)
+Find a shot in one sentence, across a whole folder, even before sifting:
+
+![Search by describing the shot](docs/screenshots/sift-search.webp)
+
+Sifted clips sorted by tags, speech, B-roll and unusable takes; open one to see every answer and its transcript:
+
+![The sifted library](docs/screenshots/sift-library.webp)
+
+<sub>The footage in these screenshots is illustrative.</sub>
 
 ## Why it is fast
 

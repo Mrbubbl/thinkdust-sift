@@ -8,7 +8,15 @@
 
 [English](README.md)
 
-![Sift 素材库](assets/preview-library.png)
+一句话找镜头：输入「在雪山散步的镜头」，不用先筛片也能搜整个文件夹。
+
+![用一句话找镜头](docs/screenshots/sift-search.webp)
+
+筛完的素材按标签、人声、空镜、废片分好，点开就能看每个判断和语音转写。
+
+![筛完的素材库](docs/screenshots/sift-library.webp)
+
+<sub>截图里的画面是示意素材。</sub>
 
 ## 为什么快
 
